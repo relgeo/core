@@ -57,6 +57,10 @@ jobs:
           echo "Child candidate: ${{ github.event.pull_request.head.sha || github.sha }}"
           pnpm install --frozen-lockfile
 
+      - name: Build workspace geometry dependency
+        working-directory: workspace
+        run: pnpm --filter @relgeo/geometry run build
+
       - name: Lint
         working-directory: workspace
         run: |
