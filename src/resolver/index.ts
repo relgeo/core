@@ -469,6 +469,8 @@ function resolveSceneLength(
         ...(selectedViewId === undefined ? {} : { selectedViewId }),
         width: resolvedWidth,
         height: resolvedHeight,
+        widthExplicit: doc.scene?.width !== undefined,
+        heightExplicit: doc.scene?.height !== undefined,
         alignment: doc.scene?.alignment ?? "center",
         presentationBbox,
         padding:
