@@ -71,11 +71,53 @@ const REVERSIBLE_TARGET_TYPES = new Set([
 const SCENE_UNITS = new Set(["mm", "cm", "m", "in", "px"]);
 const SCENE_ORIENTATIONS = new Set(["y-down", "y-up"]);
 const SCENE_ORIGINS = new Set(["top-left", "bottom-left", "center"]);
+const SCENE_ALIGNMENTS = new Set([
+  "center", "topLeft", "topRight", "bottomLeft", "bottomRight",
+  "topCenter", "bottomCenter", "centerLeft", "centerRight",
+]);
 const NUMERIC_PATTERN = `[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?`;
 const NUMERIC_LITERAL = new RegExp(`^${NUMERIC_PATTERN}$`);
 const LENGTH_LITERAL = new RegExp(`^${NUMERIC_PATTERN}(?:px|mm|cm|m|in)?$`);
 const ANGLE_LITERAL = new RegExp(`^${NUMERIC_PATTERN}(?:deg|rad)?$`);
 const PERCENT_LITERAL = new RegExp(`^${NUMERIC_PATTERN}%?$`);
+const SCENE_SCALE_RATIO = new RegExp(`^(${NUMERIC_PATTERN}):(${NUMERIC_PATTERN})$`);
+
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isPositiveFiniteScale(value: unknown): boolean {
+  if (isPositiveFiniteNumber(value)) return true;
+  if (typeof value !== "string") return false;
+  const normalized = value.trim();
+  const ratio = normalized.match(SCENE_SCALE_RATIO);
+  if (ratio) {
+    const numerator = Number(ratio[1]);
+    const denominator = Number(ratio[2]);
+    const factor = numerator / denominator;
+    return isPositiveFiniteNumber(numerator)
+      && isPositiveFiniteNumber(denominator)
+      && Number.isFinite(factor)
+      && factor > 0;
+  }
+  const factor = Number(normalized);
+  return NUMERIC_LITERAL.test(normalized) && isPositiveFiniteNumber(factor);
+}
+
+function isPositiveLength(value: unknown): boolean {
+  if (isPositiveFiniteNumber(value)) return true;
+  if (typeof value !== "string" || value.trim().length === 0) return false;
+  const normalized = value.trim();
+  if (!LENGTH_LITERAL.test(normalized)) {
+    try {
+      validateExpressionSyntax(normalized);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return isPositiveFiniteNumber(Number(normalized.replace(/(?:px|mm|cm|m|in)$/, "")));
+}
 
 const POINT_RETURNING_ANCHORS: Record<string, Set<string>> = {
   point: new Set(["center"]),
@@ -1958,6 +2000,48 @@ export class Validator {
 
     if (scene.origin !== undefined && !SCENE_ORIGINS.has(scene.origin as string)) {
       throw new ValidationError(`Invalid scene origin: ${scene.origin}. Expected one of: top-left, bottom-left, center`, "scene.origin", "INVALID_VALUE");
+    }
+
+    if (scene.scale !== undefined && !isPositiveFiniteScale(scene.scale)) {
+      throw new ValidationError(
+        "scene.scale must be a positive finite number or ratio A:B",
+        "scene.scale",
+        "INVALID_SCENE_SCALE",
+      );
+    }
+
+    for (const field of ["width", "height"] as const) {
+      const value = scene[field];
+      if (value !== undefined && !isPositiveLength(value)) {
+        throw new ValidationError(
+          `scene.${field} must be a positive finite length`,
+          `scene.${field}`,
+          "INVALID_SCENE_DIMENSION",
+        );
+      }
+    }
+
+    if (scene.autoSize !== undefined && typeof scene.autoSize !== "boolean") {
+      throw new ValidationError("scene.autoSize must be a boolean", "scene.autoSize", "INVALID_VALUE");
+    }
+
+    if (scene.alignment !== undefined && !SCENE_ALIGNMENTS.has(scene.alignment as string)) {
+      throw new ValidationError(
+        `Invalid scene alignment: ${scene.alignment}`,
+        "scene.alignment",
+        "INVALID_SCENE_ALIGNMENT",
+      );
+    }
+
+    const hasWidth = scene.width !== undefined;
+    const hasHeight = scene.height !== undefined;
+    const defaultAutoSize = !(hasWidth && hasHeight);
+    if (scene.autoSize !== undefined && scene.autoSize !== defaultAutoSize) {
+      throw new ValidationError(
+        `scene.autoSize is over-constrained for the supplied width/height combination; expected ${defaultAutoSize}`,
+        "scene.autoSize",
+        "SCENE_AUTOSIZE_CONSTRAINT",
+      );
     }
 
   }

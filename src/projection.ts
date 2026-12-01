@@ -14,6 +14,14 @@ export interface ResolvedSceneProjection {
   origin?: ResolvedScene["origin"];
   autoSize?: boolean;
   padding?: number;
+  scale?: ResolvedScene["scale"];
+  scaleFactor?: number;
+  presentationScale?: number;
+  selectedViewId?: string;
+  width?: number;
+  height?: number;
+  alignment?: ResolvedScene["alignment"];
+  presentationBbox?: ResolvedScene["presentationBbox"];
   objectOrder: string[];
   objects: Record<string, unknown>;
   parameterOrder: string[];
@@ -135,6 +143,21 @@ export function projectResolvedScene(scene: ResolvedScene): ResolvedSceneProject
     ...(scene.origin === undefined ? {} : { origin: scene.origin }),
     ...(scene.autoSize === undefined ? {} : { autoSize: scene.autoSize }),
     ...(scene.padding === undefined ? {} : { padding: normalizeNumber(scene.padding, "padding") }),
+    ...(scene.scale === undefined ? {} : { scale: scene.scale }),
+    ...(scene.scaleFactor === undefined ? {} : { scaleFactor: normalizeNumber(scene.scaleFactor, "scaleFactor") }),
+    ...(scene.presentationScale === undefined ? {} : { presentationScale: normalizeNumber(scene.presentationScale, "presentationScale") }),
+    ...(scene.selectedViewId === undefined ? {} : { selectedViewId: scene.selectedViewId }),
+    ...(scene.width === undefined ? {} : { width: normalizeNumber(scene.width, "width") }),
+    ...(scene.height === undefined ? {} : { height: normalizeNumber(scene.height, "height") }),
+    ...(scene.alignment === undefined ? {} : { alignment: scene.alignment }),
+    ...(scene.presentationBbox === undefined ? {} : {
+      presentationBbox: {
+        x: normalizeNumber(scene.presentationBbox.x, "presentationBbox.x"),
+        y: normalizeNumber(scene.presentationBbox.y, "presentationBbox.y"),
+        width: normalizeNumber(scene.presentationBbox.width, "presentationBbox.width"),
+        height: normalizeNumber(scene.presentationBbox.height, "presentationBbox.height"),
+      },
+    }),
     objectOrder: [...objectOrder],
     objects: canonicalRecord(scene.objects, "objects"),
     parameterOrder: [...parameterOrder],

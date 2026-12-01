@@ -3,6 +3,7 @@ import type {
   Orientation,
   Origin,
   Meta,
+  SceneAlignment,
 } from "@relgeo/geometry";
 
 export * from "@relgeo/geometry";
@@ -24,6 +25,7 @@ export type RelGeoDiagnosticPhase = "parse" | "validate" | "resolve" | "runtime"
 export type RelGeoDiagnosticSeverity = "error" | "warning" | "info";
 
 export type ExpressionValue = string | number;
+export type SceneScale = string | number;
 export type ObjectRef = string;
 export type AnchorRef = string | number | [ExpressionValue, ExpressionValue];
 
@@ -70,10 +72,14 @@ export type RelGeoObjectType =
 
 export interface Scene {
   unit?: LengthUnit;
+  scale?: SceneScale;
   orientation?: Orientation;
   origin?: Origin;
+  width?: ExpressionValue;
+  height?: ExpressionValue;
   padding?: ExpressionValue;
   autoSize?: boolean;
+  alignment?: SceneAlignment;
 }
 
 export type ParameterType =
@@ -651,6 +657,10 @@ export const REL_GEO_ERROR_CODES = [
   "INVALID_GEOMETRY_OPERATION",
   "INVALID_OPERATION_TARGET",
   "INVALID_SCALE_FACTOR",
+  "INVALID_SCENE_SCALE",
+  "INVALID_SCENE_DIMENSION",
+  "SCENE_AUTOSIZE_CONSTRAINT",
+  "INVALID_SCENE_ALIGNMENT",
   "INVALID_MIRROR_AXIS",
   "PATH_NOT_CLOSED",
   "PATH_JOIN_GAP",

@@ -67,6 +67,18 @@ const TOP_LEVEL_FIELDS = new Set([
   "views",
 ]);
 
+const SCENE_FIELDS = new Set([
+  "unit",
+  "scale",
+  "origin",
+  "orientation",
+  "width",
+  "height",
+  "autoSize",
+  "padding",
+  "alignment",
+]);
+
 const COMMON_OBJECT_FIELDS = new Set(["id", "type", "meta", "metaPreset", "style", "anchors"]);
 const OBJECT_FIELDS: Record<string, Set<string>> = {
   point: new Set(["at", "from", "move", "on"]),
@@ -216,6 +228,20 @@ function parseRelGeoInternal(
   for (const key of Object.keys(doc)) {
     if (!TOP_LEVEL_FIELDS.has(key)) {
       throw new ParseError(`Unknown top-level field: ${key}`, key);
+    }
+  }
+
+  if (doc.scene === null && mode === "editor") {
+    doc.scene = {};
+  }
+  if (doc.scene !== undefined) {
+    if (!doc.scene || typeof doc.scene !== "object" || Array.isArray(doc.scene)) {
+      throw new ParseError("Invalid field: scene must be an object", "scene", "INVALID_VALUE");
+    }
+    for (const key of Object.keys(doc.scene)) {
+      if (!SCENE_FIELDS.has(key)) {
+        throw new ParseError(`Unknown scene field: ${key}`, `scene.${key}`, "UNKNOWN_FIELD");
+      }
     }
   }
 

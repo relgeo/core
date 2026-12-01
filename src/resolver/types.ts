@@ -6,6 +6,8 @@ export interface ResolveOptions {
     overrides?: Record<string, any>;
     mode?: RelGeoMode;
     textMetrics?: TextMetricsProvider;
+    /** Select a declared view; an absent or unknown id means whole-scene mode. */
+    viewId?: string;
 }
 
 export interface ResolveContext {

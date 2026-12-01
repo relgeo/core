@@ -184,22 +184,77 @@ function resolveGeometryInternal(
         violations = processConstraints(doc.constraints, constraintCtx);
     }
 
+const SCALE_NUMBER = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
+const SCALE_RATIO = new RegExp(`^(${SCALE_NUMBER}):(${SCALE_NUMBER})$`);
+const SCALE_NUMBER_LITERAL = new RegExp(`^${SCALE_NUMBER}$`);
+const SCENE_LENGTH_LITERAL = new RegExp(`^[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?:px|mm|cm|m|in)?$`);
+
+function parseSceneScale(scale: string | number | undefined, path = "scene.scale"): number {
+    if (scale === undefined) return 1;
+    if (typeof scale === "number") {
+        if (Number.isFinite(scale) && scale > 0) return scale;
+        throw new ResolveError("scene scale must be a positive finite factor", "INVALID_SCENE_SCALE", undefined, path);
+    }
+    if (typeof scale === "string") {
+        const normalized = scale.trim();
+        const ratio = normalized.match(SCALE_RATIO);
+        if (ratio) {
+            const numerator = Number(ratio[1]);
+            const denominator = Number(ratio[2]);
+            const factor = numerator / denominator;
+            if (Number.isFinite(numerator) && numerator > 0
+                && Number.isFinite(denominator) && denominator > 0
+                && Number.isFinite(factor) && factor > 0) {
+                return factor;
+            }
+        } else if (SCALE_NUMBER_LITERAL.test(normalized)) {
+            const factor = Number(normalized);
+            if (Number.isFinite(factor) && factor > 0) return factor;
+        }
+    }
+    throw new ResolveError("scene scale must be a positive finite number or ratio A:B", "INVALID_SCENE_SCALE", undefined, path);
+}
+
+// View scale parsing predates the strict scene-scale contract. Preserve its
+// bounded legacy coercion here; scene.scale uses parseSceneScale above.
 function parseScale(scale: string | number | undefined): number {
     if (scale === undefined) return 1;
-    if (typeof scale === "number") return scale;
+    if (typeof scale === "number") return Number.isFinite(scale) ? scale : 1;
     if (typeof scale === "string") {
         const parts = scale.split(":");
         if (parts.length === 2) {
-            const num = parseFloat(parts[0]);
-            const den = parseFloat(parts[1]);
-            if (!isNaN(num) && !isNaN(den) && den !== 0) {
-                return num / den;
+            const numerator = parseFloat(parts[0]);
+            const denominator = parseFloat(parts[1]);
+            if (Number.isFinite(numerator) && Number.isFinite(denominator) && denominator !== 0) {
+                return numerator / denominator;
             }
         }
-        const num = parseFloat(scale);
-        if (!isNaN(num)) return num;
+        const numeric = parseFloat(scale);
+        if (Number.isFinite(numeric)) return numeric;
     }
     return 1;
+}
+
+function resolveSceneLength(
+    value: string | number | undefined,
+    targetUnit: Exclude<Parameters<typeof normalizeUnit>[1], undefined>,
+    path: string,
+    scalars: Record<string, any>,
+): number | undefined {
+    if (value === undefined) return undefined;
+    let candidate: string | number = value;
+    if (typeof value === "string" && !SCENE_LENGTH_LITERAL.test(value.trim())) {
+        try {
+            candidate = evaluateExpression(value, { scalars, targetUnit });
+        } catch {
+            throw new ResolveError("scene dimension expression could not be resolved", "INVALID_SCENE_DIMENSION", undefined, path);
+        }
+    }
+    const normalized = normalizeUnit(candidate, targetUnit);
+    if (typeof normalized !== "number" || !Number.isFinite(normalized) || normalized <= 0) {
+        throw new ResolveError("scene dimension must resolve to a positive finite length", "INVALID_SCENE_DIMENSION", undefined, path);
+    }
+    return normalized;
 }
 
     // 5. Calculate Bounding Box (Global space)
@@ -369,6 +424,38 @@ function parseScale(scale: string | number | undefined): number {
         }
     }
 
+    const sceneScale = doc.scene?.scale;
+    const sceneScaleFactor = parseSceneScale(sceneScale);
+    const selectedViewId = options.viewId !== undefined && resolvedViews[options.viewId]
+        ? options.viewId
+        : undefined;
+    const selectedView = selectedViewId ? resolvedViews[selectedViewId] : undefined;
+    const presentationScale = selectedView?.scaleFactor ?? sceneScaleFactor;
+    const presentationBbox = selectedView
+        ? { ...selectedView.bbox }
+        : {
+            x: bbox.x * sceneScaleFactor,
+            y: bbox.y * sceneScaleFactor,
+            width: bbox.width * sceneScaleFactor,
+            height: bbox.height * sceneScaleFactor,
+        };
+    const explicitWidth = resolveSceneLength(doc.scene?.width, targetUnit, "scene.width", scalars);
+    const explicitHeight = resolveSceneLength(doc.scene?.height, targetUnit, "scene.height", scalars);
+    let resolvedWidth = explicitWidth;
+    let resolvedHeight = explicitHeight;
+    if (resolvedWidth === undefined && resolvedHeight === undefined) {
+        resolvedWidth = presentationBbox.width;
+        resolvedHeight = presentationBbox.height;
+    } else if (resolvedWidth !== undefined && resolvedHeight === undefined) {
+        resolvedHeight = presentationBbox.width > 0
+            ? resolvedWidth * (presentationBbox.height / presentationBbox.width)
+            : 0;
+    } else if (resolvedWidth === undefined && resolvedHeight !== undefined) {
+        resolvedWidth = presentationBbox.height > 0
+            ? resolvedHeight * (presentationBbox.width / presentationBbox.height)
+            : 0;
+    }
+
     const evalCtx = { scalars, targetUnit };
 
     return {
@@ -376,6 +463,14 @@ function parseScale(scale: string | number | undefined): number {
         orientation: doc.scene?.orientation,
         origin: doc.scene?.origin,
         autoSize: doc.scene?.autoSize ?? true,
+        scale: sceneScale ?? "1:1",
+        scaleFactor: sceneScaleFactor,
+        presentationScale,
+        ...(selectedViewId === undefined ? {} : { selectedViewId }),
+        width: resolvedWidth,
+        height: resolvedHeight,
+        alignment: doc.scene?.alignment ?? "center",
+        presentationBbox,
         padding:
             doc.scene?.padding !== undefined
                 ? normalizeUnit(doc.scene.padding, targetUnit)
