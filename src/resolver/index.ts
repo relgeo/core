@@ -441,20 +441,6 @@ function resolveSceneLength(
         };
     const explicitWidth = resolveSceneLength(doc.scene?.width, targetUnit, "scene.width", scalars);
     const explicitHeight = resolveSceneLength(doc.scene?.height, targetUnit, "scene.height", scalars);
-    let resolvedWidth = explicitWidth;
-    let resolvedHeight = explicitHeight;
-    if (resolvedWidth === undefined && resolvedHeight === undefined) {
-        resolvedWidth = presentationBbox.width;
-        resolvedHeight = presentationBbox.height;
-    } else if (resolvedWidth !== undefined && resolvedHeight === undefined) {
-        resolvedHeight = presentationBbox.width > 0
-            ? resolvedWidth * (presentationBbox.height / presentationBbox.width)
-            : 0;
-    } else if (resolvedWidth === undefined && resolvedHeight !== undefined) {
-        resolvedWidth = presentationBbox.height > 0
-            ? resolvedHeight * (presentationBbox.width / presentationBbox.height)
-            : 0;
-    }
 
     const evalCtx = { scalars, targetUnit };
 
@@ -462,13 +448,17 @@ function resolveSceneLength(
         unit: targetUnit,
         orientation: doc.scene?.orientation,
         origin: doc.scene?.origin,
-        autoSize: doc.scene?.autoSize ?? true,
+        autoSize: doc.scene?.autoSize ?? !(
+            explicitWidth !== undefined && explicitHeight !== undefined
+        ),
         scale: sceneScale ?? "1:1",
         scaleFactor: sceneScaleFactor,
         presentationScale,
         ...(selectedViewId === undefined ? {} : { selectedViewId }),
-        width: resolvedWidth,
-        height: resolvedHeight,
+        // Keep only dimensions declared by the DSL. The renderer computes the
+        // final frame from scaled bounds, padding, and minAutoSize.
+        width: explicitWidth,
+        height: explicitHeight,
         widthExplicit: doc.scene?.width !== undefined,
         heightExplicit: doc.scene?.height !== undefined,
         alignment: doc.scene?.alignment ?? "center",
