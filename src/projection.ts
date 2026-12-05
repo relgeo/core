@@ -15,12 +15,14 @@ export interface ResolvedSceneProjection {
   autoSize?: boolean;
   padding?: number;
   scale?: ResolvedScene["scale"];
+  scaleExplicit?: boolean;
   scaleFactor?: number;
   presentationScale?: number;
   selectedViewId?: string;
   width?: number;
   height?: number;
   alignment?: ResolvedScene["alignment"];
+  alignmentExplicit?: boolean;
   presentationBbox?: ResolvedScene["presentationBbox"];
   objectOrder: string[];
   objects: Record<string, unknown>;
@@ -144,12 +146,14 @@ export function projectResolvedScene(scene: ResolvedScene): ResolvedSceneProject
     ...(scene.autoSize === undefined ? {} : { autoSize: scene.autoSize }),
     ...(scene.padding === undefined ? {} : { padding: normalizeNumber(scene.padding, "padding") }),
     ...(scene.scale === undefined ? {} : { scale: scene.scale }),
+    ...(scene.scaleExplicit === true ? { scaleExplicit: true } : {}),
     ...(scene.scaleFactor === undefined ? {} : { scaleFactor: normalizeNumber(scene.scaleFactor, "scaleFactor") }),
     ...(scene.presentationScale === undefined ? {} : { presentationScale: normalizeNumber(scene.presentationScale, "presentationScale") }),
     ...(scene.selectedViewId === undefined ? {} : { selectedViewId: scene.selectedViewId }),
     ...(scene.width === undefined ? {} : { width: normalizeNumber(scene.width, "width") }),
     ...(scene.height === undefined ? {} : { height: normalizeNumber(scene.height, "height") }),
     ...(scene.alignment === undefined ? {} : { alignment: scene.alignment }),
+    ...(scene.alignmentExplicit === true ? { alignmentExplicit: true } : {}),
     ...(scene.presentationBbox === undefined ? {} : {
       presentationBbox: {
         x: normalizeNumber(scene.presentationBbox.x, "presentationBbox.x"),

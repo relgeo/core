@@ -19,6 +19,7 @@ describe("scene presentation scale contract", () => {
     const resolved = resolveGeometry(pointDocument());
 
     expect(resolved.scale).toBe("1:1");
+    expect(resolved.scaleExplicit).toBe(false);
     expect(resolved.scaleFactor).toBe(1);
     expect(resolved.presentationScale).toBe(1);
     expect(resolved.objects.marker).toMatchObject({ x: 10, y: 20 });
@@ -31,6 +32,8 @@ describe("scene presentation scale contract", () => {
 
     expect(ratio.scaleFactor).toBe(0.25);
     expect(numeric.scaleFactor).toBe(0.25);
+    expect(ratio.scaleExplicit).toBe(true);
+    expect(numeric.scaleExplicit).toBe(true);
     expect(ratio.objects.marker).toEqual(numeric.objects.marker);
     expect(ratio.presentationBbox).toMatchObject({ x: 2.5, y: 5 });
   });
@@ -80,6 +83,11 @@ describe("scene presentation scale contract", () => {
     expect(() => resolveGeometry(pointDocument({ width: 100, height: 50, autoSize: true }), { mode: "validate" })).toThrowError(
       expect.objectContaining({ code: "SCENE_AUTOSIZE_CONSTRAINT", path: "scene.autoSize" }),
     );
+  });
+
+  it("tracks whether alignment was authored rather than defaulted", () => {
+    expect(resolveGeometry(pointDocument()).alignmentExplicit).toBe(false);
+    expect(resolveGeometry(pointDocument({ alignment: "topLeft" })).alignmentExplicit).toBe(true);
   });
 
   it("uses a matching view scale alone and falls back to scene scale", () => {

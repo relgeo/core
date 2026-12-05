@@ -452,6 +452,7 @@ function resolveSceneLength(
             explicitWidth !== undefined && explicitHeight !== undefined
         ),
         scale: sceneScale ?? "1:1",
+        scaleExplicit: doc.scene?.scale !== undefined,
         scaleFactor: sceneScaleFactor,
         presentationScale,
         ...(selectedViewId === undefined ? {} : { selectedViewId }),
@@ -462,6 +463,7 @@ function resolveSceneLength(
         widthExplicit: doc.scene?.width !== undefined,
         heightExplicit: doc.scene?.height !== undefined,
         alignment: doc.scene?.alignment ?? "center",
+        alignmentExplicit: doc.scene?.alignment !== undefined,
         presentationBbox,
         padding:
             doc.scene?.padding !== undefined
