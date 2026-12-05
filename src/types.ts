@@ -4,9 +4,17 @@ import type {
   Origin,
   Meta,
   SceneAlignment,
+  ResolvedScene as GeometryResolvedScene,
 } from "@relgeo/geometry";
 
 export * from "@relgeo/geometry";
+
+/** Resolver-owned authorship metadata; kept additive for older geometry builds. */
+export interface ResolvedScene extends GeometryResolvedScene {
+  scaleExplicit?: boolean;
+  alignmentExplicit?: boolean;
+}
+
 export type RelGeoMode = "editor" | "validate" | "compile";
 
 /** Zero-based source coordinates used by the public diagnostic boundary. */
