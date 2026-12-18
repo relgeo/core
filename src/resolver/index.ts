@@ -73,25 +73,6 @@ function resolveGeometryInternal(
             for (const childId of obj.children) {
                 parentMap.set(childId, id);
             }
-        } else if (obj.type === "clone") {
-            const source = docObjects[obj.of];
-            if (source) {
-                const children = source.type === "group" ? (source as any).children : [obj.of];
-                if (Array.isArray(children)) {
-                    for (const childId of children) {
-                        parentMap.set(childId, id);
-                    }
-                }
-            }
-        } else if (
-            (obj.type === "translate" ||
-                obj.type === "rotate" ||
-                obj.type === "scale" ||
-                obj.type === "mirror" ||
-                obj.type === "reverse") &&
-            (obj as any).target
-        ) {
-            parentMap.set((obj as any).target, id);
         }
     }
 

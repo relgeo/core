@@ -387,6 +387,9 @@ export function applyObjectPlacementAndTransform(
             }
         }
 
+        // The DSL executes transforms in written order (Geometry 15.5).
+        // Resolved transforms use SVG matrix order, which applies right to left.
+        resolvedPipeline.reverse();
         assertFiniteResolvedTransform(resolvedPipeline);
 
         let orientedRotation: any = null;

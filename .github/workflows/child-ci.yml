@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: relgeo-child-ci-${{ github.repository }}-${{ github.ref }}
@@ -28,6 +29,37 @@ jobs:
           path: workspace
           persist-credentials: false
 
+      - name: Resolve coordinated PR source graph
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.head_ref, 'codex/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          root_sha=$(gh api --paginate --method GET repos/relgeo/workspace/pulls \
+            -f state=open -f "head=relgeo:$GITHUB_HEAD_REF" \
+            --jq '.[] | select(.head.repo.full_name == "relgeo/workspace") | .head.sha')
+          if [ -z "$root_sha" ]; then
+            echo "No matching workspace PR; using the accepted workspace graph."
+            exit 0
+          fi
+          [[ "$root_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Ambiguous workspace PR" >&2; exit 1; }
+          git -C workspace fetch --no-tags origin "$root_sha"
+          git -C workspace checkout --detach "$root_sha"
+          git -C workspace submodule update --init --recursive
+          if [ ! -f workspace/scripts/prepare-coordinated-pr-graph.mjs ]; then
+            echo "Workspace PR has no coordinated graph support; using the accepted graph."
+            git -C workspace checkout --detach origin/main
+            git -C workspace submodule update --init --recursive
+            exit 0
+          fi
+          (cd workspace && node scripts/prepare-coordinated-pr-graph.mjs --apply-temporary)
+          child=${GITHUB_REPOSITORY#*/}
+          actual=$(git -C "workspace/$child" rev-parse HEAD)
+          [ "$actual" = "$CANDIDATE_SHA" ] || { echo "PR head changed; rerun against the latest revision." >&2; exit 1; }
       - name: Check out the exact child candidate
         uses: actions/checkout@v7
         with:

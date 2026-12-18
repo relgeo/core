@@ -1057,6 +1057,7 @@ export class Validator {
         }
       } else if (obj.type === "boolean") {
         const operation = obj.operation;
+        const isActiveV05 = Number(this.doc.version ?? 0.5) >= 0.5;
         if (this.mode !== "editor") {
           if (operation === undefined) {
             throw new ValidationError(`boolean "${id}" requires "operation"`, `${path}.operation`, "MISSING_REQUIRED_FIELD");
@@ -1067,6 +1068,18 @@ export class Validator {
           if (obj.result?.mode !== undefined && !["single", "multi"].includes(obj.result.mode)) {
             throw new ValidationError(`Invalid boolean result mode: ${obj.result.mode}`, `${path}.result.mode`, "INVALID_VALUE");
           }
+          if (isActiveV05 && obj.result?.pick !== undefined) {
+            if (obj.result.mode !== "single") {
+              throw new ValidationError(
+                `Boolean result.pick requires result.mode: single`,
+                `${path}.result.pick`,
+                "INVALID_VALUE",
+              );
+            }
+            if (obj.result.pick !== "first" && obj.result.pick !== "last") {
+              validateExpr(obj.result.pick, `${path}.result.pick`);
+            }
+          }
           if (operation === "subtract") {
             if (obj.base === undefined) {
               throw new ValidationError(`subtract boolean "${id}" requires "base"`, `${path}.base`, "INVALID_BOOLEAN_OPERATION");
@@ -1074,8 +1087,9 @@ export class Validator {
             if (!Array.isArray(obj.tools) || obj.tools.length === 0) {
               throw new ValidationError(`subtract boolean "${id}" requires at least one "tools" reference`, `${path}.tools`, "INVALID_BOOLEAN_OPERATION");
             }
-          } else if (!Array.isArray(obj.shapes) || obj.shapes.length === 0) {
-            throw new ValidationError(`boolean "${id}" requires at least one "shapes" reference`, `${path}.shapes`, "INVALID_BOOLEAN_OPERATION");
+          } else if (!Array.isArray(obj.shapes) || obj.shapes.length < (isActiveV05 ? 2 : 1)) {
+            const minimum = isActiveV05 ? "at least two" : "at least one";
+            throw new ValidationError(`boolean "${id}" requires ${minimum} "shapes" references`, `${path}.shapes`, "INVALID_BOOLEAN_OPERATION");
           }
         }
 

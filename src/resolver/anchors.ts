@@ -283,11 +283,11 @@ export function getAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): 
         } else if (typeof val === "number") {
             const axis = getAnchorAxis(anchor);
             if (axis === "x") {
-                const refY = getRawAnchorValue(obj, "centerY", ctx) || getRawAnchorValue(obj, "y", ctx) || 0;
+                const refY = getRawAnchorValue(obj, "centerY", ctx) ?? getRawAnchorValue(obj, "y", ctx) ?? 0;
                 const p = applyTransforms({ x: val, y: refY }, obj.id, ctx);
                 val = p.x;
             } else if (axis === "y") {
-                const refX = getRawAnchorValue(obj, "centerX", ctx) || getRawAnchorValue(obj, "x", ctx) || 0;
+                const refX = getRawAnchorValue(obj, "centerX", ctx) ?? getRawAnchorValue(obj, "x", ctx) ?? 0;
                 const p = applyTransforms({ x: refX, y: val }, obj.id, ctx);
                 val = p.y;
             }
@@ -757,8 +757,22 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
                     const proxiedAnchor = obj.type === "reverse"
                         ? (anchor === "start" ? "end" : anchor === "end" ? "start" : anchor)
                         : anchor;
-                    // Get RAW point from source, parent caller will apply OUR transform
+                    // Preserve the source's local transform when a clone wraps
+                    // an already transformed object. The caller applies ours.
                     const val = getRawAnchorValue(source, proxiedAnchor, ctx);
+                    if (isPointLike(val) && source.transform) {
+                        return applyGroupTransform(val, source as any);
+                    }
+                    if (typeof val === "number" && source.transform) {
+                        const axis = getAnchorAxis(proxiedAnchor);
+                        if (axis === "x" || axis === "y") {
+                            const other = axis === "x"
+                                ? getRawAnchorValue(source, "centerY", ctx) ?? getRawAnchorValue(source, "y", ctx) ?? 0
+                                : getRawAnchorValue(source, "centerX", ctx) ?? getRawAnchorValue(source, "x", ctx) ?? 0;
+                            const point = axis === "x" ? { x: val, y: other } : { x: other, y: val };
+                            return applyGroupTransform(point, source as any)[axis];
+                        }
+                    }
                     if (val !== undefined) return val;
                 }
             }
@@ -815,16 +829,9 @@ function applyTransforms(point: { x: number; y: number }, targetId: string, ctx:
     let itId: string | undefined = targetId;
     while (itId && itId !== commonAncestor) {
         const obj = ctx.objects[itId];
-        if (
-            obj &&
-            (obj.type === "group" ||
-                obj.type === "clone" ||
-                obj.type === "translate" ||
-                obj.type === "rotate" ||
-                obj.type === "scale" ||
-                obj.type === "mirror" ||
-                obj.type === "reverse")
-        ) {
+        // External anchors are post-transform for ordinary objects as well
+        // as groups and clones. Their raw anchors remain in local space.
+        if (obj?.transform) {
             p = applyGroupTransform(p, obj as any);
         }
         itId = ctx.parentMap!.get(itId);

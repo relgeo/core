@@ -59,10 +59,9 @@ objects:
         const Q = scene.objects.Q as any;
 
         // hook at [10, 0]
-        // Rotate 90deg [10, 0] -> [0, 10]
-        // Translate [100, 50] -> [100, 60]
-        expect(Q.x).toBeCloseTo(100);
-        expect(Q.y).toBeCloseTo(60);
+        // Translate [10, 0] -> [110, 50], then rotate 90deg -> [-50, 110].
+        expect(Q.x).toBeCloseTo(-50);
+        expect(Q.y).toBeCloseTo(110);
     });
 
     it("composes nested group transformations for an external custom anchor", () => {
