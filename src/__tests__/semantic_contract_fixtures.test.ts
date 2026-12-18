@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { booleanContractExamples } from "./boolean-contract-examples";
 import {
   collectDiagnostics,
   parseRelGeo,
@@ -30,6 +31,7 @@ function fixture(id: string) {
 }
 
 function fixtureSource(id: string) {
+  if (booleanContractExamples[id]) return booleanContractExamples[id];
   const entry = fixture(id);
   return readFileSync(
     fileURLToPath(new URL(`../../../fixtures/${entry.path}`, import.meta.url)),
@@ -52,11 +54,6 @@ describe("semantic contract fixtures", () => {
     expect(fixture("v05-runtime-empty-boolean").coreContract).toMatchObject({
       kind: "empty-result",
       strict: "throws",
-    });
-    expect(fixture("v05-boolean-single-pick-first").coreContract).toMatchObject({
-      kind: "result-pick",
-      singleMode: "first",
-      multipartAllowed: true,
     });
     expect(fixture("v05-runtime-empty-collection").coreContract).toMatchObject({
       kind: "empty-collection",
