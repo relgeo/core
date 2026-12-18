@@ -53,9 +53,10 @@ describe("semantic contract fixtures", () => {
       kind: "empty-result",
       strict: "throws",
     });
-    expect(fixture("v05-runtime-multipart-boolean").coreContract).toMatchObject({
-      kind: "result-mode",
-      singleMode: "throws",
+    expect(fixture("v05-boolean-single-pick-first").coreContract).toMatchObject({
+      kind: "result-pick",
+      singleMode: "first",
+      multipartAllowed: true,
     });
     expect(fixture("v05-runtime-empty-collection").coreContract).toMatchObject({
       kind: "empty-collection",
@@ -112,7 +113,11 @@ describe("semantic contract fixtures", () => {
     const first = resolveGeometry(doc);
     const second = resolveGeometry(doc);
 
-    expect(first.objects.merged).toMatchObject({ type: "boolean", operation: "union" });
+    expect(first.objects.merged).toMatchObject({
+      type: "collection",
+      children: ["merged[0]"],
+    });
+    expect(first.objects["merged[0]"]).toMatchObject({ type: "boolean", operation: "union" });
     expect(first.objects.symmetricDifference).toMatchObject({
       type: "collection",
       children: ["symmetricDifference[0]", "symmetricDifference[1]"],
@@ -207,7 +212,8 @@ describe("semantic contract fixtures", () => {
     expect(first.objects["instance.body"]).toMatchObject({ type: "rect", width: 8, height: 8 });
     expect(first.objects.insidePanel).toMatchObject({ type: "rect", x: 2, y: 17, width: 10, height: 8 });
     expect(first.objects.onRoute).toMatchObject({ type: "rect", x: 59, y: 44, width: 2, height: 2 });
-    expect(first.objects.atHook).toMatchObject({ type: "point", x: 105, y: 50 });
+    // The original panel belongs to assembly; its clone does not move it.
+    expect(first.objects.atHook).toMatchObject({ type: "point", x: 105, y: 20 });
     expect(first.objects.queryPoint).toMatchObject({ type: "point", x: 60, y: 45 });
     expect(first.objects.worldPoint).toMatchObject({ type: "point", x: 100, y: 0 });
     expect(first.values).toMatchObject({ routeMidX: 60, fromToLength: expect.closeTo(Math.sqrt(500), 1e-12) });
@@ -304,7 +310,6 @@ describe("semantic contract fixtures", () => {
 
   it.each([
     ["v05-runtime-empty-boolean", "BOOLEAN_EMPTY_RESULT"],
-    ["v05-runtime-multipart-boolean", "BOOLEAN_MULTIPART_RESULT"],
     ["v05-runtime-empty-collection", "INVALID_COLLECTION_ACCESS"],
   ] as const)("keeps %s strict failure deterministic", (id, expectedCode) => {
     const source = fixtureSource(id);
@@ -325,6 +330,25 @@ describe("semantic contract fixtures", () => {
       severity: "error",
     });
     expect(failures[0]).toEqual(failures[1]);
+  });
+
+  it("selects the first canonical island for single mode without a multipart error", () => {
+    const doc = parseRelGeo(fixtureSource("v05-boolean-single-pick-first"));
+    const scene = resolveGeometry(doc, { mode: "compile" });
+    expect(scene.objects.split).toMatchObject({ id: "split", type: "boolean" });
+  });
+
+  it("orders default Boolean islands independently of commutative operand order", () => {
+    const scene = resolveGeometry(parseRelGeo(fixtureSource("v05-boolean-default-multi")));
+    const forward = scene.objects.islands as any;
+    const reversed = scene.objects.permuted as any;
+    const chained = scene.objects.chained as any;
+    expect(forward.children).toHaveLength(2);
+    expect(reversed.children).toHaveLength(2);
+    const geometry = (children: string[]) => children.map((id) => (scene.objects[id] as any).points);
+    expect(geometry(reversed.children)).toEqual(geometry(forward.children));
+    expect(chained).toMatchObject({ type: "collection", children: ["chained[0]"] });
+    expect(scene.objects["chained[0]"]).toMatchObject({ type: "boolean" });
   });
 
   it("keeps empty collection access tolerant in editor mode", () => {

@@ -364,23 +364,23 @@ objects:
 
             // First hole should be at [30, 30]
             const h1 = squareObj.holes[0];
-            expect(h1.segments.length).toBe(64);
+            expect(h1.segments.length).toBeGreaterThan(4);
             const xcoords1 = h1.segments.map((s: any) => s.x1);
             const ycoords1 = h1.segments.map((s: any) => s.y1);
             const cx1 = (Math.min(...xcoords1) + Math.max(...xcoords1)) / 2;
             const cy1 = (Math.min(...ycoords1) + Math.max(...ycoords1)) / 2;
-            expect(cx1).toBeCloseTo(30, 2);
-            expect(cy1).toBeCloseTo(30, 2);
+            expect(cx1).toBeCloseTo(30, 1);
+            expect(cy1).toBeCloseTo(30, 1);
 
             // Second hole should be at [70, 70]
             const h2 = squareObj.holes[1];
-            expect(h2.segments.length).toBe(64);
+            expect(h2.segments.length).toBeGreaterThan(4);
             const xcoords2 = h2.segments.map((s: any) => s.x1);
             const ycoords2 = h2.segments.map((s: any) => s.y1);
             const cx2 = (Math.min(...xcoords2) + Math.max(...xcoords2)) / 2;
             const cy2 = (Math.min(...ycoords2) + Math.max(...ycoords2)) / 2;
-            expect(cx2).toBeCloseTo(70, 2);
-            expect(cy2).toBeCloseTo(70, 2);
+            expect(cx2).toBeCloseTo(70, 1);
+            expect(cy2).toBeCloseTo(70, 1);
         });
     });
 
@@ -408,11 +408,11 @@ objects:
             const panelObj = scene.objects.panel as any;
             expect(panelObj.holes).toBeDefined();
             expect(panelObj.holes.length).toBe(1);
-            expect(panelObj.holes[0].segments.length).toBe(64);
+            expect(panelObj.holes[0].segments.length).toBeGreaterThan(4);
 
             // Area check: 10000 - sampled circle area (~313.65)
             const area = getAnchorValue(panelObj, "area", scene as any);
-            expect(area).toBeCloseTo(9686.3, 1);
+            expect(Math.abs(area - (10000 - Math.PI * 100))).toBeLessThan(2);
         });
 
         it("should resolve inline hole geometry that references the parent object anchors", () => {
@@ -446,8 +446,8 @@ objects:
             const holeCenterX = (Math.min(...xs) + Math.max(...xs)) / 2;
             const holeCenterY = (Math.min(...ys) + Math.max(...ys)) / 2;
 
-            expect(holeCenterX).toBeCloseTo(40, 3);
-            expect(holeCenterY).toBeCloseTo(20, 3);
+            expect(holeCenterX).toBeCloseTo(40, 2);
+            expect(holeCenterY).toBeCloseTo(20, 2);
         });
 
         it("should parse, validate, and resolve circle with a rect hole", () => {
@@ -504,11 +504,11 @@ objects:
             const polyObj = scene.objects.poly as any;
             expect(polyObj.holes).toBeDefined();
             expect(polyObj.holes.length).toBe(1);
-            expect(polyObj.holes[0].segments.length).toBe(64);
+            expect(polyObj.holes[0].segments.length).toBeGreaterThan(4);
 
             // Area check: 10000 - sampled circle area (~313.65)
             const area = getAnchorValue(polyObj, "area", scene as any);
-            expect(area).toBeCloseTo(9686.3, 1);
+            expect(Math.abs(area - (10000 - Math.PI * 100))).toBeLessThan(2);
         });
 
         it("should parse, validate, and resolve an ellipse hole", () => {
@@ -531,11 +531,10 @@ objects:
 
             const panel = scene.objects.panel as any;
             expect(panel.holes).toHaveLength(1);
-            expect(panel.holes[0].segments).toHaveLength(64);
-            // The hole is sampled with the same 64-segment policy used by
-            // resolved circles/ellipses, so assert the deterministic sampled
-            // area rather than the continuous analytic ellipse area.
-            expect(getAnchorValue(panel, "area", scene as any)).toBeCloseTo(7372.69, 1);
+            expect(panel.holes[0].segments.length).toBeGreaterThan(4);
+            const ellipseSagittaBound = 20 * (1 - Math.cos(Math.PI / panel.holes[0].segments.length));
+            expect(ellipseSagittaBound).toBeLessThanOrEqual(0.01 * (96 / 25.4));
+            expect(Math.abs(getAnchorValue(panel, "area", scene as any) - (8000 - Math.PI * 200))).toBeLessThan(2);
         });
 
         it("should preserve chained curve segments in an inline hole", () => {

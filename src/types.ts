@@ -439,6 +439,7 @@ export interface BooleanObject extends PlaceableObject {
   tools?: ObjectRef[];
   result?: {
     mode?: "single" | "multi";
+    pick?: "first" | "last" | ExpressionValue;
   };
   holes?: { segments: PathSegment[] }[];
 }

@@ -89,6 +89,7 @@ describe("v0.4: Repeat & Divide System (Phase B)", () => {
           type: "boolean",
           operation: "union",
           shapes: ["left", "right"],
+          result: { mode: "single" },
         },
         booleanDiv: { type: "divide", target: "difference", count: 4 } as any,
       },

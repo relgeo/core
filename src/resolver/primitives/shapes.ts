@@ -30,10 +30,12 @@ import {
 import {
     ClipperBooleanEngine,
     normalizeClosedShape,
+    sampleBooleanSegments,
     polyToSegments,
+    booleanTopologyDistanceLimit,
     PolyWithHoles
 } from "@relgeo/geometry";
-import { normalizeUnit } from "../../units";
+import { convertFromPx, convertToPx, normalizeUnit } from "../../units";
 import { evaluateExpression } from "../../evaluator";
 import { createEvalContext } from "../eval-context";
 import { ResolveContext, ResolveError } from "../types";
@@ -51,6 +53,13 @@ import {
     type Point2D,
 } from "../path-modifiers";
 import { addCurveEnvelopePoints } from "../curve-bounds";
+
+function booleanCurveTolerance(ctx: ResolveContext): number {
+    // Boolean topology belongs to scene coordinates; renderer target units must
+    // not change the approximation or topology of the source geometry.
+    const sceneUnit = ctx.doc?.scene?.unit ?? ctx.targetUnit ?? "px";
+    return convertFromPx(convertToPx("0.01mm"), sceneUnit as any);
+}
 
 function resolvePointRef(ref: AnchorRef, ctx: ResolveContext) {
     const p = resolveAnchorValue(ref, ctx);
@@ -584,15 +593,13 @@ export function resolveCircle(id: string, obj: CircleObject, ctx: ResolveContext
         meta: obj.meta,
     };
 
-    const outerPoints = [];
-    const segmentsCount = 64;
-    for (let i = 0; i < segmentsCount; i++) {
-        const angle = (i * 2 * Math.PI) / segmentsCount;
-        outerPoints.push({
-            x: cx + dx + radius * Math.cos(angle),
-            y: cy + dy + radius * Math.sin(angle),
-        });
-    }
+    const outerPoints = obj.holes?.length
+        ? normalizeClosedShape(
+            resolved,
+            ctx.objects,
+            { curveTolerance: booleanCurveTolerance(ctx) },
+        ).outer
+        : [];
     if (obj.holes && obj.holes.length > 0) {
         resolved.holes = resolveHolesProperty(id, obj.holes, outerPoints, ctx, resolved);
     }
@@ -682,17 +689,13 @@ export function resolveEllipse(id: string, obj: EllipseObject, ctx: ResolveConte
         meta: obj.meta,
     };
 
-    const outerPoints = [];
-    const segmentsCount = 64;
-    for (let i = 0; i < segmentsCount; i++) {
-        const angle = (i * 2 * Math.PI) / segmentsCount;
-        const localX = rx * Math.cos(angle);
-        const localY = ry * Math.sin(angle);
-        outerPoints.push({
-            x: cx + dx + localX * cos - localY * sin,
-            y: cy + dy + localX * sin + localY * cos,
-        });
-    }
+    const outerPoints = obj.holes?.length
+        ? normalizeClosedShape(
+            resolved,
+            ctx.objects,
+            { curveTolerance: booleanCurveTolerance(ctx) },
+        ).outer
+        : [];
     if (obj.holes && obj.holes.length > 0) {
         resolved.holes = resolveHolesProperty(id, obj.holes, outerPoints, ctx, resolved);
     }
@@ -1087,21 +1090,7 @@ function validateHolesTopology(
         return inside;
     };
 
-    // Helper: Check if point is on the polygon boundary (with tolerance)
     const TOL = 1e-7;
-    const isPointOnBoundary = (p: Point2D, poly: Point2D[]): boolean => {
-        for (let i = 0; i < poly.length; i++) {
-            const a = poly[i];
-            const b = poly[(i + 1) % poly.length];
-            const cross = (p.y - a.y) * (b.x - a.x) - (p.x - a.x) * (b.y - a.y);
-            if (Math.abs(cross) > TOL) continue;
-            const dot = (p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y);
-            if (dot < -TOL) continue;
-            const lenSq = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
-            if (dot <= lenSq + TOL) return true;
-        }
-        return false;
-    };
 
     // Helper: Check if two polygon boundaries cross/intersect
     const doPolysIntersect = (poly1: Point2D[], poly2: Point2D[]): boolean => {
@@ -1128,21 +1117,44 @@ function validateHolesTopology(
         return false;
     };
 
+    const pointSegmentDistance = (p: Point2D, a: Point2D, b: Point2D): number => {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const lengthSq = dx * dx + dy * dy;
+        if (lengthSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+        const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq));
+        return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+    };
+
+    const ringsWithinTolerance = (first: Point2D[], second: Point2D[]): boolean => {
+        if (doPolysIntersect(first, second)) return true;
+        for (let i = 0; i < first.length; i++) {
+            const a = first[i], b = first[(i + 1) % first.length];
+            for (let j = 0; j < second.length; j++) {
+                const c = second[j], d = second[(j + 1) % second.length];
+                if (Math.min(
+                    pointSegmentDistance(a, c, d),
+                    pointSegmentDistance(b, c, d),
+                    pointSegmentDistance(c, a, b),
+                    pointSegmentDistance(d, a, b),
+                ) <= booleanTopologyDistanceLimit(a, b, c, d, TOL)) return true;
+            }
+        }
+        return false;
+    };
+
     holes.forEach((hole, i) => {
         const holePoly = stripDuplicateClosingPoint(hole);
         if (holePoly.length < 3) return;
 
-        // 1. Verify all hole vertices are inside or on the boundary of outer poly
+        // A hole must be strictly inside and separated from the outer boundary.
         let strictlyInside = true;
         for (const pt of holePoly) {
-            const inside = isPointInside(pt, outerPoly);
-            const onBoundary = isPointOnBoundary(pt, outerPoly);
-            if (!inside && !onBoundary) {
+            if (!isPointInside(pt, outerPoly)) {
                 strictlyInside = false;
                 break;
             }
         }
-        if (!strictlyInside) {
+        if (!strictlyInside || ringsWithinTolerance(outerPoly, holePoly)) {
             throw new ResolveError(
                 `Hole ${i} in path "${pathId}" is outside the outer boundary`,
                 "HOLE_OUTSIDE_BOUNDARY",
@@ -1178,7 +1190,7 @@ function validateHolesTopology(
             const otherHolePoly = stripDuplicateClosingPoint(holes[j]);
             if (otherHolePoly.length < 3) continue;
 
-            if (doPolysIntersect(holePoly, otherHolePoly)) {
+            if (ringsWithinTolerance(holePoly, otherHolePoly)) {
                 throw new ResolveError(
                     `Hole ${i} and Hole ${j} in path "${pathId}" overlap each other`,
                     "HOLE_OVERLAP",
@@ -1384,7 +1396,10 @@ export function resolvePath(id: string, obj: PathObject, ctx: ResolveContext): R
     };
 
     if (obj.holes && obj.holes.length > 0) {
-        resolved.holes = resolveHolesProperty(id, obj.holes, translatedPoints, ctx, resolved);
+        const outerForHoleValidation = translatedSegments?.length
+            ? sampleBooleanSegments(translatedSegments, booleanCurveTolerance(ctx))
+            : translatedPoints;
+        resolved.holes = resolveHolesProperty(id, obj.holes, outerForHoleValidation, ctx, resolved);
     } else if (resolvedHolesResult) {
         resolved.holes = resolvedHolesResult.map((hole: any) => ({
             segments: hole.segments.map((s: PathResolvedSegment) => translateSegment(s, dx, dy))
@@ -1428,7 +1443,10 @@ export function resolvePolygon(id: string, obj: PolygonObject, ctx: ResolveConte
     };
 
     if (obj.holes && obj.holes.length > 0) {
-        resolved.holes = resolveHolesProperty(id, obj.holes, translatedPoints, ctx, resolved);
+        const outerForHoleValidation = translatedSegments?.length
+            ? sampleBooleanSegments(translatedSegments, booleanCurveTolerance(ctx))
+            : translatedPoints;
+        resolved.holes = resolveHolesProperty(id, obj.holes, outerForHoleValidation, ctx, resolved);
     }
 
     resolved.anchors = resolveCustomAnchors(obj, resolved, ctx);
@@ -1654,6 +1672,23 @@ function resolveHolesProperty(
 ): { segments: PathResolvedSegment[] }[] | undefined {
     if (!holes || holes.length === 0) return undefined;
     const resolvedHolesResult: { segments: PathResolvedSegment[] }[] = [];
+    const normalizeHoleOperand = (
+        hole: ResolvedObject,
+        index: number,
+        objects: Record<string, ResolvedObject>,
+    ) => {
+        try {
+            return normalizeClosedShape(hole, objects, {
+                curveTolerance: booleanCurveTolerance(ctx),
+            });
+        } catch (error: any) {
+            if (error?.code === "SELF_INTERSECTING_PATH") {
+                const message = String(error.message || error).replace(/^[A-Z][A-Z0-9_]*:\s*/, "");
+                throw new ResolveError(message, error.code, id, `holes[${index}]`);
+            }
+            throw error;
+        }
+    };
     const holeCtx: ResolveContext = parentResolved
         ? {
             ...ctx,
@@ -1672,7 +1707,7 @@ function resolveHolesProperty(
                     for (const childId of resolvedHole.children) {
                         const childObj = holeCtx.objects[childId];
                         if (childObj) {
-                            const normalized = normalizeClosedShape(childObj, holeCtx.objects);
+                            const normalized = normalizeHoleOperand(childObj, i, holeCtx.objects);
                             const childHoleSegs = polyToSegments(normalized.outer);
                             if (childHoleSegs.length > 0) {
                                 const start = { x: childHoleSegs[0].x1, y: childHoleSegs[0].y1 };
@@ -1691,7 +1726,7 @@ function resolveHolesProperty(
                     }
                     return;
                 } else {
-                    const normalized = normalizeClosedShape(resolvedHole, holeCtx.objects);
+                    const normalized = normalizeHoleOperand(resolvedHole, i, holeCtx.objects);
                     holeSegments = polyToSegments(normalized.outer);
                 }
             } else {
@@ -1724,7 +1759,7 @@ function resolveHolesProperty(
                     resolvedHole = resolveClone(tempId, hole, holeCtx);
                 }
                 if (resolvedHole) {
-                    const normalized = normalizeClosedShape(resolvedHole, holeCtx.objects);
+                    const normalized = normalizeHoleOperand(resolvedHole, i, holeCtx.objects);
                     holeSegments = polyToSegments(normalized.outer);
                 }
             }
@@ -1748,7 +1783,10 @@ function resolveHolesProperty(
     if (resolvedHolesResult.length > 0) {
         const holePointsList: Point2D[][] = [];
         resolvedHolesResult.forEach((hole) => {
-            holePointsList.push(pointsFromSegments(hole.segments as any, true));
+            holePointsList.push(sampleBooleanSegments(
+                hole.segments as PathResolvedSegment[],
+                booleanCurveTolerance(holeCtx),
+            ));
         });
         validateHolesTopology(resolvedOuterPoints, holePointsList, id, holeCtx);
         return resolvedHolesResult;
@@ -2013,6 +2051,24 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
     const engine = new ClipperBooleanEngine();
     let polyResults: PolyWithHoles[] = [];
     const path = `objects.${id}`;
+    const normalizeOperand = (operandId: string, operand: any): PolyWithHoles => {
+        try {
+        const curveTolerance = booleanCurveTolerance(ctx);
+            return normalizeClosedShape(operand, ctx.objects, { curveTolerance });
+        } catch (error: any) {
+            if (typeof error?.code === "string") {
+                const message = String(error.message || error).replace(/^[A-Z][A-Z0-9_]*:\s*/, "");
+                const holeRingMatch = /^hole ring (\d+)\b/i.exec(message);
+                const errorPath = holeRingMatch
+                    ? `objects.${operandId}.holes[${holeRingMatch[1]}]`
+                    : `objects.${operandId}`;
+                throw new ResolveError(message, error.code, operandId, errorPath);
+            }
+            throw error;
+        }
+    };
+    const isActiveCollectionContract = Number(ctx.doc?.version ?? 0.5) >= 0.5;
+    const mode = obj.result?.mode || (isActiveCollectionContract ? "multi" : "single");
 
     if (obj.operation !== "subtract" && obj.operation !== "union" && obj.operation !== "intersect" && obj.operation !== "xor") {
         throw new ResolveError(
@@ -2021,6 +2077,35 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
             id,
             path,
         );
+    }
+
+    let resolvedPick: "first" | "last" | number = "first";
+    if (isActiveCollectionContract && mode === "single") {
+        const rawPick = obj.result?.pick ?? "first";
+        if (rawPick === "first" || rawPick === "last") {
+            resolvedPick = rawPick;
+        } else {
+            let evaluatedPick: unknown;
+            try {
+                evaluatedPick = evaluateExpression(rawPick as any, createEvalContext(ctx));
+            } catch {
+                throw new ResolveError(
+                    `Boolean result.pick must resolve to a finite integer`,
+                    "INVALID_VALUE",
+                    id,
+                    `${path}.result.pick`,
+                );
+            }
+            if (typeof evaluatedPick !== "number" || !Number.isFinite(evaluatedPick) || !Number.isInteger(evaluatedPick)) {
+                throw new ResolveError(
+                    `Boolean result.pick must resolve to a finite integer`,
+                    "INVALID_VALUE",
+                    id,
+                    `${path}.result.pick`,
+                );
+            }
+            resolvedPick = evaluatedPick;
+        }
     }
 
     try {
@@ -2050,8 +2135,8 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
                 return tObj;
             });
             polyResults = engine.subtract(
-                normalizeClosedShape(baseObj, ctx.objects),
-                toolObjs.map((t: any) => normalizeClosedShape(t, ctx.objects))
+                normalizeOperand(raw.base, baseObj),
+                toolObjs.map((t: any, index: number) => normalizeOperand(raw.tools[index], t))
             );
         } else {
             const raw = obj as any;
@@ -2068,7 +2153,7 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
                 if (!sObj) throw new ResolveError(`Unknown shape operand for boolean: ${sId}`, "UNKNOWN_REFERENCE", id, `${path}.shapes`);
                 return sObj;
             });
-            const normalizedOperands = operandObjs.map((o: any) => normalizeClosedShape(o, ctx.objects));
+            const normalizedOperands = operandObjs.map((o: any, index: number) => normalizeOperand(raw.shapes[index], o));
             if (obj.operation === "union") {
                 polyResults = engine.union(normalizedOperands);
             } else if (obj.operation === "intersect") {
@@ -2088,7 +2173,7 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
         }
     }
 
-    if (polyResults.length === 0 && ctx.mode !== "editor") {
+    if (polyResults.length === 0 && mode === "single" && ctx.mode !== "editor") {
         throw new ResolveError(
             `Boolean operation "${obj.operation}" produced an empty result`,
             "BOOLEAN_EMPTY_RESULT",
@@ -2097,9 +2182,28 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
         );
     }
 
-    // 2. Multi-part checking
-    const mode = obj.result?.mode || "single";
-    if (mode === "single" && polyResults.length > 1) {
+    // Active v0.5 single mode selects one canonical island. The legacy v0.4
+    // contract keeps its previous multipart error when no selection policy is
+    // available.
+    if (mode === "single" && isActiveCollectionContract && polyResults.length > 0) {
+        const selectedIndex = resolvedPick === "first"
+            ? 0
+            : resolvedPick === "last"
+                ? polyResults.length - 1
+                : resolvedPick < 0
+                    ? polyResults.length + resolvedPick
+                    : resolvedPick;
+
+        if (selectedIndex < 0 || selectedIndex >= polyResults.length) {
+            throw new ResolveError(
+                `Boolean result.pick index ${selectedIndex} is outside the ${polyResults.length} available islands`,
+                "INVALID_COLLECTION_ACCESS",
+                id,
+                `${path}.result.pick`,
+            );
+        }
+        polyResults = [polyResults[selectedIndex]];
+    } else if (mode === "single" && !isActiveCollectionContract && polyResults.length > 1 && ctx.mode !== "editor") {
         throw new ResolveError(
             `Boolean operation produced multipart result (islands) but result.mode was set to "single"`,
             "BOOLEAN_MULTIPART_RESULT",
@@ -2153,7 +2257,6 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
     // multipart boolean requested as `multi` is an ordered collection of
     // closed-shape children. Keep the v0.4 flattened boolean behavior for
     // compatibility with documents that predate collection result modes.
-    const isActiveCollectionContract = Number(ctx.doc?.version ?? 0) >= 0.5;
     if (mode === "multi" && isActiveCollectionContract) {
         const children: string[] = [];
         for (let index = 0; index < polyResults.length; index += 1) {
@@ -2173,6 +2276,7 @@ export function resolveBoolean(id: string, obj: BooleanObject, ctx: ResolveConte
                 holes: childHoles,
                 meta: obj.meta,
             } satisfies ResolvedBoolean;
+            ctx.parentMap?.set(childId, id);
             children.push(childId);
         }
 

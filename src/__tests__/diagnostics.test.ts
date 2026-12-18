@@ -95,6 +95,8 @@ objects:
     type: boolean
     operation: intersect
     shapes: [left, right]
+    result:
+      mode: single
 `);
 
     expect(diagnostics).toContainEqual(expect.objectContaining({
@@ -111,10 +113,10 @@ objects:
       objects: {
         leftA: { type: "rect", size: [10, 10], place: { topLeft: [0, 0] } },
         rightA: { type: "rect", size: [10, 10], place: { topLeft: [20, 0] } },
-        emptyA: { type: "boolean", operation: "intersect", shapes: ["leftA", "rightA"] },
+        emptyA: { type: "boolean", operation: "intersect", shapes: ["leftA", "rightA"], result: { mode: "single" } },
         leftB: { type: "rect", size: [10, 10], place: { topLeft: [100, 0] } },
         rightB: { type: "rect", size: [10, 10], place: { topLeft: [120, 0] } },
-        emptyB: { type: "boolean", operation: "intersect", shapes: ["leftB", "rightB"] },
+        emptyB: { type: "boolean", operation: "intersect", shapes: ["leftB", "rightB"], result: { mode: "single" } },
       },
     });
 
