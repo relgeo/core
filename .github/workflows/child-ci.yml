@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  actions: read
 
 concurrency:
   group: relgeo-child-ci-${{ github.repository }}-${{ github.ref }}
@@ -31,16 +32,27 @@ jobs:
 
       - name: Resolve coordinated PR source graph
         if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          startsWith(github.head_ref, 'codex/')
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           startsWith(github.head_ref, 'codex/')) ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          head_ref="${GITHUB_HEAD_REF:-}"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            head_ref=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA/pulls" \
+              --jq ".[] | select(.head.repo.full_name == \"$GITHUB_REPOSITORY\" and .base.ref == \"main\" and (.head.ref | startswith(\"codex/\"))) | .head.ref" | sort -u)
+          fi
+          if [ -z "$head_ref" ]; then
+            echo "No coordinated child branch; using the accepted workspace graph."
+            exit 0
+          fi
+          [[ "$head_ref" != *$'\n'* ]] || { echo "Ambiguous child PR" >&2; exit 1; }
           root_sha=$(gh api --paginate --method GET repos/relgeo/workspace/pulls \
-            -f state=open -f "head=relgeo:$GITHUB_HEAD_REF" \
+            -f state=open -f "head=relgeo:$head_ref" \
             --jq '.[] | select(.head.repo.full_name == "relgeo/workspace") | .head.sha')
           if [ -z "$root_sha" ]; then
             echo "No matching workspace PR; using the accepted workspace graph."
@@ -56,8 +68,17 @@ jobs:
             git -C workspace submodule update --init --recursive
             exit 0
           fi
-          (cd workspace && node scripts/prepare-coordinated-pr-graph.mjs --apply-temporary)
           child=${GITHUB_REPOSITORY#*/}
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            pinned=$(git -C "workspace/$child" rev-parse HEAD)
+            git -C "workspace/$child" fetch --no-tags origin "$CANDIDATE_SHA"
+            if ! git -C "workspace/$child" merge-base --is-ancestor "$pinned" "$CANDIDATE_SHA" &&
+               ! git -C "workspace/$child" diff --quiet "$pinned" "$CANDIDATE_SHA" --; then
+              echo "Main does not contain the coordinated child candidate." >&2
+              exit 1
+            fi
+          fi
+          (cd workspace && node scripts/prepare-coordinated-pr-graph.mjs --apply-temporary)
           actual=$(git -C "workspace/$child" rev-parse HEAD)
           [ "$actual" = "$CANDIDATE_SHA" ] || { echo "PR head changed; rerun against the latest revision." >&2; exit 1; }
       - name: Check out the exact child candidate
@@ -82,12 +103,46 @@ jobs:
         with:
           node-version: 24.21.0
 
+      - name: Use the latest validated main dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for dependency in geometry; do
+            run=$(gh api "repos/relgeo/$dependency/actions/workflows/child-ci.yml/runs?branch=main&event=push&status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_repository.full_name == \"relgeo/$dependency\" and .head_branch == \"main\" and .event == \"push\" and .conclusion == \"success\")] | sort_by(.run_number) | last | {head_sha,html_url}")
+            revision=$(printf '%s' "$run" | jq -r '.head_sha // empty')
+            [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "No validated main CI for $dependency" >&2; exit 1; }
+            checkout="workspace/$dependency"
+            if [ "$(git -C "$checkout" rev-parse --is-shallow-repository)" = true ]; then
+              git -C "$checkout" fetch --unshallow --no-tags origin
+            fi
+            git -C "$checkout" fetch --no-tags origin main
+            git -C "$checkout" merge-base --is-ancestor "$revision" FETCH_HEAD || { echo "Validated revision is not on main" >&2; exit 1; }
+            current=$(git -C "$checkout" rev-parse HEAD)
+            if git -C "$checkout" merge-base --is-ancestor "$revision" "$current"; then
+              echo "$dependency already includes validated revision $revision"
+            elif git -C "$checkout" merge-base --is-ancestor "$current" "$revision"; then
+              test -z "$(git -C "$checkout" status --porcelain)"
+              git -C "$checkout" checkout --detach "$revision"
+            else
+              echo "Divergent $dependency source graph; refusing to replace the candidate" >&2
+              exit 1
+            fi
+            echo "$dependency validated CI: $(printf '%s' "$run" | jq -r '.html_url')"
+          done
+
       - name: Install dependencies
         working-directory: workspace
         run: |
           echo "Workspace baseline: $(git rev-parse HEAD)"
           echo "Child candidate: ${{ github.event.pull_request.head.sha || github.sha }}"
-          pnpm install --frozen-lockfile
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # The accepted root lock may predate this main commit.
+            pnpm install --no-frozen-lockfile
+          else
+            pnpm install --frozen-lockfile
+          fi
 
       - name: Build workspace geometry dependency
         working-directory: workspace
