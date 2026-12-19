@@ -18,6 +18,7 @@ import {
     resolveBoolean
 } from "./primitives/shapes";
 import { resolveGroup } from "./primitives/group";
+import { resolvePlanarOperation } from "./primitives/planar";
 import { resolveClone } from "./primitives/clone";
 import { resolveRepeat } from "./primitives/repeat";
 import { resolveDivide } from "./primitives/divide";
@@ -115,6 +116,9 @@ export function resolveObject(
             return resolvePath(id, resolvedInput, ctx);
         case "polygon":
             return resolvePolygon(id, resolvedInput, ctx);
+        case "offset":
+        case "sweep":
+            return resolvePlanarOperation(id, resolvedInput, ctx);
         case "boolean":
             return resolveBoolean(id, resolvedInput, ctx as any);
         case "group":

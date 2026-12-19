@@ -107,6 +107,8 @@ const OBJECT_FIELDS: Record<string, Set<string>> = {
   dimension: new Set(["kind", "from", "to", "offset", "target", "between", "text"]),
   annotation: new Set(["target", "text", "leader", "place"]),
   boolean: new Set(["operation", "shapes", "base", "tools", "result", "place", "on", "transform"]),
+  offset: new Set(["of", "segments", "closed", "distance", "side", "join", "miterLimit", "result", "place", "on", "transform"]),
+  sweep: new Set(["of", "segments", "closed", "width", "side", "join", "miterLimit", "result", "place", "on", "transform"]),
 };
 
 export interface ParseOptions {

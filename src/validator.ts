@@ -60,11 +60,11 @@ function manualRepeatPositionField(item: unknown): string | undefined {
 // known incompatible target fails before resolver execution.
 const GEOMETRY_OPERATION_TARGET_TYPES = new Set([
   "point", "line", "rect", "circle", "ellipse", "arc", "quadratic", "cubic",
-  "path", "polygon", "boolean", "group", "clone", "translate", "rotate",
+  "path", "polygon", "boolean", "offset", "sweep", "group", "clone", "translate", "rotate",
   "scale", "mirror", "reverse", "split",
 ]);
 const REVERSIBLE_TARGET_TYPES = new Set([
-  "line", "arc", "circle", "ellipse", "rect", "quadratic", "cubic", "path", "polygon", "boolean",
+  "line", "arc", "circle", "ellipse", "rect", "quadratic", "cubic", "path", "polygon", "boolean", "offset", "sweep",
 ]);
 
 
@@ -129,6 +129,8 @@ const POINT_RETURNING_ANCHORS: Record<string, Set<string>> = {
   quadratic: new Set(["start", "cp", "end", "center"]),
   cubic: new Set(["start", "cp1", "cp2", "end", "center"]),
   path: new Set(["start", "end", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "center"]),
+  offset: new Set(["start", "end", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "center"]),
+  sweep: new Set(["start", "end", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "center"]),
   polygon: new Set(["topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "center"]),
   boolean: new Set(["start", "end", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "center"]),
   text: new Set(["topLeft", "topCenter", "topRight", "centerLeft", "center", "centerRight", "bottomLeft", "bottomCenter", "bottomRight"]),
@@ -152,6 +154,8 @@ const OBJECT_ANCHORS: Record<string, Set<string>> = {
   quadratic: new Set(["start", "cp", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length"]),
   cubic: new Set(["start", "cp1", "cp2", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length"]),
   path: new Set(["start", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length", "area", "x", "y", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight"]),
+  offset: new Set(["start", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length", "area", "x", "y", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight"]),
+  sweep: new Set(["start", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length", "area", "x", "y", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight"]),
   polygon: new Set(["left", "right", "top", "bottom", "width", "height", "center", "centerX", "centerY", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight", "area", "x", "y"]),
   boolean: new Set(["start", "end", "center", "left", "right", "top", "bottom", "width", "height", "centerX", "centerY", "length", "area", "x", "y", "topLeft", "topRight", "bottomLeft", "bottomRight", "topCenter", "bottomCenter", "centerLeft", "centerRight"]),
   text: new Set(["left", "right", "top", "bottom", "center", "centerX", "centerY", "topLeft", "topCenter", "topRight", "centerLeft", "centerRight", "bottomLeft", "bottomCenter", "bottomRight", "x", "y"]),
@@ -340,8 +344,19 @@ export class Validator {
     seen.add(obj);
     if (obj.type === "polygon" || obj.type === "rect" || obj.type === "circle" || obj.type === "ellipse") return true;
     if (obj.type === "boolean") return obj.result?.mode !== "multi";
+    if (obj.type === "sweep") return obj.result?.mode === "single";
+    if (obj.type === "offset") {
+      if (obj.result?.mode !== "single") return false;
+      return obj.of
+        ? this.isEffectivelyClosedPath(this.doc.objects?.[obj.of], seen)
+        : obj.closed === true;
+    }
     if (obj.type === "clone") {
       const target = this.doc.objects?.[obj.of];
+      return !!target && this.isEffectivelyClosedPath(target, seen);
+    }
+    if (["translate", "rotate", "scale", "mirror", "reverse"].includes(obj.type)) {
+      const target = this.doc.objects?.[obj.target];
       return !!target && this.isEffectivelyClosedPath(target, seen);
     }
     if (obj.type !== "path") return false;
@@ -964,6 +979,57 @@ export class Validator {
         validateExpr(obj.to, `${path}.to`);
         if (obj.place) this.validatePlace(obj.place, path, validateExpr);
         if (obj.transform) this.validateTransform(obj.transform, path, validateExpr);
+      } else if (obj.type === "offset" || obj.type === "sweep") {
+        const op = obj as any;
+        const valueKey = obj.type === "offset" ? "distance" : "width";
+        if (this.mode !== "editor") {
+          const hasOf = op.of !== undefined;
+          const hasSegments = op.segments !== undefined;
+          if (hasOf === hasSegments) {
+            throw new ValidationError(`${obj.type} "${id}" requires exactly one of of or segments`, path,
+              hasOf ? "OVER_CONSTRAINED" : "MISSING_REQUIRED_FIELD");
+          }
+          if (hasOf && (typeof op.of !== "string" || !op.of)) {
+            throw new ValidationError("of must be an object reference", `${path}.of`, "INVALID_VALUE");
+          }
+          if (hasSegments && (!Array.isArray(op.segments) || !op.segments.length)) {
+            throw new ValidationError("segments must contain at least one segment", `${path}.segments`, "MISSING_REQUIRED_FIELD");
+          }
+          if (hasOf && op.closed !== undefined) {
+            throw new ValidationError("closed applies only to inline segments", `${path}.closed`, "OVER_CONSTRAINED");
+          }
+          if (op.closed !== undefined && typeof op.closed !== "boolean") {
+            throw new ValidationError("closed must be a boolean", `${path}.closed`, "TYPE_MISMATCH");
+          }
+          if (op[valueKey] === undefined) {
+            throw new ValidationError(`${valueKey} is required`, `${path}.${valueKey}`, "MISSING_REQUIRED_FIELD");
+          }
+          if (typeof op[valueKey] === "number" && (!Number.isFinite(op[valueKey]) ||
+              (obj.type === "offset" ? op[valueKey] < 0 : op[valueKey] <= 0))) {
+            throw new ValidationError(`Invalid ${valueKey}`, `${path}.${valueKey}`, "INVALID_OFFSET");
+          }
+          if (op.side !== undefined && !(obj.type === "offset" ? ["left", "right", "inside", "outside"] : ["left", "right", "center"]).includes(op.side)) {
+            throw new ValidationError("Invalid side", `${path}.side`, "INVALID_VALUE");
+          }
+          if (op.join !== undefined && !["miter", "round", "bevel"].includes(op.join)) {
+            throw new ValidationError("Invalid join", `${path}.join`, "INVALID_VALUE");
+          }
+          if (typeof op.miterLimit === "number" && (!Number.isFinite(op.miterLimit) || op.miterLimit < 1)) {
+            throw new ValidationError("miterLimit must be finite and at least 1", `${path}.miterLimit`, "INVALID_VALUE");
+          }
+          if (op.result !== undefined && (!op.result || typeof op.result !== "object" || Array.isArray(op.result) ||
+              (op.result.mode !== undefined && !["single", "multi"].includes(op.result.mode)))) {
+            throw new ValidationError("Invalid result mode", `${path}.result`, "INVALID_VALUE");
+          }
+          if (op.result?.pick !== undefined && (op.result?.mode ?? "multi") !== "single") {
+            throw new ValidationError("result.pick requires single mode", `${path}.result.pick`, "OVER_CONSTRAINED");
+          }
+        }
+        if (Array.isArray(op.segments)) this.validatePathSegments(op.segments, `${path}.segments`, validateExpr);
+        for (const key of ["of", valueKey, "miterLimit"]) if (op[key] !== undefined) validateExpr(op[key], `${path}.${key}`);
+        if (op.result?.pick !== undefined && !["first", "last"].includes(op.result.pick)) validateExpr(op.result.pick, `${path}.result.pick`);
+        if (op.place) this.validatePlace(op.place, path, validateExpr);
+        if (op.transform) this.validateTransform(op.transform, path, validateExpr);
       } else if (obj.type === "path") {
         if (this.mode !== "editor") {
           const hasPoints = Array.isArray(obj.points);

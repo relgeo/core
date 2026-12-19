@@ -549,6 +549,27 @@ export function getObjectDependencies(
       }
       break;
 
+    case "offset":
+    case "sweep": {
+      const operation = obj as any;
+      addRef(operation.of);
+      addRef(operation.distance);
+      addRef(operation.width);
+      addRef(operation.miterLimit);
+      addRef(operation.result?.pick);
+      for (const segment of operation.segments ?? []) {
+        if (segment.line) {
+          for (const key of ["from", "to", "direction", "turn", "forward"]) addRef(segment.line[key]);
+        }
+        if (segment.arc) for (const key of ["from", "through", "to"]) addRef(segment.arc[key]);
+        if (segment.quadratic) for (const key of ["from", "cp", "to"]) addRef(segment.quadratic[key]);
+        if (segment.cubic) for (const key of ["from", "cp1", "cp2", "to"]) addRef(segment.cubic[key]);
+      }
+      collectFromPlace(operation.place, addRef);
+      if (operation.transform) addTransformDependencies(operation.transform, addRef);
+      break;
+    }
+
     case "clone":
       addRef((obj as CloneObject).of);
       collectFromPlace((obj as CloneObject).place, addRef);
@@ -749,6 +770,27 @@ export function getLogicalDependencies(
         addTransformDependencies((obj as PlaceableObject).transform, addRef);
       }
       break;
+
+    case "offset":
+    case "sweep": {
+      const operation = obj as any;
+      addRef(operation.of);
+      addRef(operation.distance);
+      addRef(operation.width);
+      addRef(operation.miterLimit);
+      addRef(operation.result?.pick);
+      for (const segment of operation.segments ?? []) {
+        if (segment.line) {
+          for (const key of ["from", "to", "direction", "turn", "forward"]) addRef(segment.line[key]);
+        }
+        if (segment.arc) for (const key of ["from", "through", "to"]) addRef(segment.arc[key]);
+        if (segment.quadratic) for (const key of ["from", "cp", "to"]) addRef(segment.quadratic[key]);
+        if (segment.cubic) for (const key of ["from", "cp1", "cp2", "to"]) addRef(segment.cubic[key]);
+      }
+      collectFromPlace(operation.place, addRef);
+      if (operation.transform) addTransformDependencies(operation.transform, addRef);
+      break;
+    }
 
     case "clone":
       addRef((obj as CloneObject).of);

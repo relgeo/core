@@ -65,6 +65,8 @@ export type RelGeoObjectType =
   | "cubic"
   | "quadratic"
   | "boolean"
+  | "offset"
+  | "sweep"
   | "repeat"
   | "divide"
   | "collection"
@@ -444,6 +446,33 @@ export interface BooleanObject extends PlaceableObject {
   holes?: { segments: PathSegment[] }[];
 }
 
+export interface PlanarResultSpec {
+  mode?: "single" | "multi";
+  pick?: "first" | "last" | ExpressionValue;
+}
+
+export interface PlanarOperationBase extends PlaceableObject {
+  of?: ObjectRef;
+  segments?: PathSegment[];
+  /** Closure of an inline segment path. Referenced sources retain their own closure. */
+  closed?: boolean;
+  join?: "miter" | "round" | "bevel";
+  miterLimit?: ExpressionValue;
+  result?: PlanarResultSpec;
+}
+
+export interface OffsetObject extends PlanarOperationBase {
+  type: "offset";
+  distance: ExpressionValue;
+  side?: "left" | "right" | "inside" | "outside";
+}
+
+export interface SweepObject extends PlanarOperationBase {
+  type: "sweep";
+  width: ExpressionValue;
+  side?: "left" | "right" | "center";
+}
+
 export interface RepeatGridDef {
   rows: ExpressionValue;
   cols: ExpressionValue;
@@ -553,6 +582,8 @@ export type RelGeoObject =
   | CubicObject
   | QuadraticObject
   | BooleanObject
+  | OffsetObject
+  | SweepObject
   | RepeatObject
   | DivideObject
   | CollectionObject

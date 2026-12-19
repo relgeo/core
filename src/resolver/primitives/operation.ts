@@ -53,7 +53,7 @@ const SPLITTABLE_OPERATION_TARGET_TYPES = new Set([
 ]);
 const GEOMETRY_OPERATION_TARGET_TYPES = new Set([
     "point", "line", "rect", "circle", "ellipse", "arc", "quadratic", "cubic",
-    "path", "polygon", "boolean", "group", "clone", "translate", "rotate",
+    "path", "polygon", "boolean", "offset", "sweep", "group", "clone", "translate", "rotate",
     "scale", "mirror", "reverse", "split",
 ]);
 
