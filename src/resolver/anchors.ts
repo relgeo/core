@@ -1,3 +1,5 @@
+import { quadraticLength, cubicLength } from "../bezier-length";
+import { ellipseArcLength } from "../ellipse-length";
 import { evaluateExpression } from "../evaluator";
 import { normalizeUnit } from "../units";
 import { applyGroupTransform } from "./transform-utils";
@@ -63,57 +65,6 @@ function polylineLength(points: { x: number; y: number }[]) {
     let total = 0;
     for (let i = 1; i < points.length; i++) {
         total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
-    }
-    return total;
-}
-
-function approximateQuadraticLength(
-    p0: { x: number; y: number },
-    cp: { x: number; y: number },
-    p1: { x: number; y: number },
-    steps = 24
-) {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const mt = 1 - t;
-        const next = {
-            x: mt * mt * p0.x + 2 * mt * t * cp.x + t * t * p1.x,
-            y: mt * mt * p0.y + 2 * mt * t * cp.y + t * t * p1.y,
-        };
-        total += Math.hypot(next.x - prev.x, next.y - prev.y);
-        prev = next;
-    }
-    return total;
-}
-
-function approximateCubicLength(
-    p0: { x: number; y: number },
-    cp1: { x: number; y: number },
-    cp2: { x: number; y: number },
-    p1: { x: number; y: number },
-    steps = 32
-) {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const mt = 1 - t;
-        const next = {
-            x:
-                mt * mt * mt * p0.x +
-                3 * mt * mt * t * cp1.x +
-                3 * mt * t * t * cp2.x +
-                t * t * t * p1.x,
-            y:
-                mt * mt * mt * p0.y +
-                3 * mt * mt * t * cp1.y +
-                3 * mt * t * t * cp2.y +
-                t * t * t * p1.y,
-        };
-        total += Math.hypot(next.x - prev.x, next.y - prev.y);
-        prev = next;
     }
     return total;
 }
@@ -277,7 +228,7 @@ export function getAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): 
     let val = getRawAnchorValue(obj, anchor, ctx);
 
     // Apply Coordinate Space Rules (v0.2 Delta)
-    if (ctx && ctx.parentMap && ctx.currentObjectId && obj && obj.id) {
+    if (ctx && ctx.parentMap && obj && obj.id) {
         if (isPointLike(val)) {
             val = applyTransforms(val, obj.id, ctx);
         } else if (typeof val === "number") {
@@ -428,10 +379,7 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
             if (anchor === "width") return halfWidth * 2;
             if (anchor === "height") return halfHeight * 2;
             if (anchor === "area") return Math.PI * obj.rx * obj.ry;
-            if (anchor === "perimeter") {
-                const h = ((obj.rx - obj.ry) ** 2) / ((obj.rx + obj.ry) ** 2);
-                return Math.PI * (obj.rx + obj.ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
-            }
+            if (anchor === "perimeter") return ellipseArcLength(obj.rx, obj.ry);
             if (anchor === "center") return { x: obj.cx, y: obj.cy };
             if (anchor === "topLeft") return { x: obj.cx - halfWidth, y: obj.cy - halfHeight };
             if (anchor === "topCenter") return { x: obj.cx, y: obj.cy - halfHeight };
@@ -515,7 +463,7 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
             if (anchor === "cp") return { x: obj.cpx, y: obj.cpy };
             if (anchor === "end") return { x: obj.x2, y: obj.y2 };
             if (anchor === "length") {
-                return approximateQuadraticLength(
+                return quadraticLength(
                     { x: obj.x1, y: obj.y1 },
                     { x: obj.cpx, y: obj.cpy },
                     { x: obj.x2, y: obj.y2 }
@@ -567,7 +515,7 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
             if (anchor === "cp2") return { x: obj.cp2x, y: obj.cp2y };
             if (anchor === "end") return { x: obj.x2, y: obj.y2 };
             if (anchor === "length") {
-                return approximateCubicLength(
+                return cubicLength(
                     { x: obj.x1, y: obj.y1 },
                     { x: obj.cp1x, y: obj.cp1y },
                     { x: obj.cp2x, y: obj.cp2y },
@@ -623,13 +571,13 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
                                 return sum + segment.radius * Math.abs(endAngle - startAngle);
                             }
                             if (segment.type === "quadratic") {
-                                return sum + approximateQuadraticLength(
+                                return sum + quadraticLength(
                                     { x: segment.x1, y: segment.y1 },
                                     { x: segment.cpx, y: segment.cpy },
                                     { x: segment.x2, y: segment.y2 }
                                 );
                             }
-                            return sum + approximateCubicLength(
+                            return sum + cubicLength(
                                 { x: segment.x1, y: segment.y1 },
                                 { x: segment.cp1x, y: segment.cp1y },
                                 { x: segment.cp2x, y: segment.cp2y },
@@ -792,7 +740,17 @@ function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any 
                     }
                 });
             }
-            const bbox = calculateBoundingBox(childObjects);
+            // Include the complete descendant tree, and leave this object's
+            // transform for getAnchorValue to apply exactly once.
+            let bbox = calculateBoundingBox(childObjects);
+            if (obj.type === "group" && ctx) {
+                const parentMap = new Map(ctx.parentMap);
+                parentMap.delete(obj.id);
+                const local = { ...ctx, currentObjectId: undefined, parentMap,
+                    objects: { ...ctx.objects, [obj.id]: { ...obj, transform: undefined } } };
+                const bounds = evaluateExpression(`bbox(${obj.id})`, createEvalContext(local));
+                bbox = { x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height };
+            }
             if (anchor === "left" || anchor === "x") return bbox.x;
             if (anchor === "right") return bbox.x + bbox.width;
             if (anchor === "top" || anchor === "y") return bbox.y;
@@ -817,7 +775,7 @@ function applyTransforms(point: { x: number; y: number }, targetId: string, ctx:
     let p = { ...point };
 
     const targetPath = getParentChain(targetId, ctx.parentMap!);
-    const requesterPath = getParentChain(ctx.currentObjectId!, ctx.parentMap!);
+    const requesterPath = ctx.currentObjectId ? getParentChain(ctx.currentObjectId, ctx.parentMap!) : [];
 
     let commonAncestor: string | undefined;
     for (const id of targetPath) {

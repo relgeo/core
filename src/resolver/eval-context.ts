@@ -31,14 +31,7 @@ export function wrapTypedValue(val: any): TypedValue {
 export function createEvalContext(ctx: ResolveContext): EvalContext {
     const objectPath = ctx.currentObjectId ? `objects.${ctx.currentObjectId}` : undefined;
     const collectionError = (message: string): CoreError => new CoreError(
-        message,
-        "INVALID_COLLECTION_ACCESS",
-        { phase: "runtime", objectId: ctx.currentObjectId, path: objectPath },
-    );
-    const collectionArgumentError = (message: string): CoreError => new CoreError(
-        message,
-        "TYPE_MISMATCH",
-        { phase: "resolve", objectId: ctx.currentObjectId, path: objectPath },
+        message, "INVALID_COLLECTION_ACCESS", { phase: "runtime", objectId: ctx.currentObjectId, path: objectPath }
     );
 
     return {
@@ -46,12 +39,20 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
         targetUnit: ctx.targetUnit,
         objects: ctx.objects,
         parentMap: ctx.parentMap,
+        currentObjectId: ctx.currentObjectId,
         resolveIdentifier: (name: string) => {
             if (ctx.scalars[name] !== undefined) return ctx.scalars[name];
             return undefined;
         },
         get: (name: string) => {
             if (ctx.scalars[name] !== undefined) {
+                const type = ctx.scalarTypes?.[name];
+                if (type && ["number", "length", "point", "vector", "object", "array", "collection", "frame2d", "bbox2d", "boolean", "string"].includes(type)) {
+                    return { type: type as TypedValue["type"], value: ctx.scalars[name] };
+                }
+                if ((ctx.scalarTypes?.[name] === "length" || ctx.doc?.parameters?.[name]?.type === "length") && typeof ctx.scalars[name] === "number") {
+                    return { type: "length", value: ctx.scalars[name] };
+                }
                 return wrapTypedValue(ctx.scalars[name]);
             }
             if (ctx.objects && ctx.objects[name] !== undefined) {
@@ -154,90 +155,107 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
             }
             return undefined;
         },
-        callFunction: (name: string, args: TypedValue[]) => {
-            if (name === "count") {
-                const arg = args[0];
-                if (!arg) throw collectionArgumentError("count() requires exactly one argument");
-                if (arg.type === "array" && Array.isArray(arg.value)) {
-                    return wrapTypedValue(arg.value.length);
-                }
-                const val = arg.value;
-                if (arg.type === "object" && val && val.type === "collection") {
-                    if (Array.isArray(val.children)) {
-                        return wrapTypedValue(val.children.length);
-                    }
-                }
-                if (Array.isArray(val)) {
-                    return wrapTypedValue(val.length);
-                }
-                throw collectionArgumentError(`count() argument must be an array or collection, got type "${arg.type}"`);
+        callFunction: createCollectionFunction(ctx),
+    };
+}
+
+export function createCollectionFunction(ctx: Pick<ResolveContext, "objects" | "currentObjectId">) {
+    const objectPath = ctx.currentObjectId ? `objects.${ctx.currentObjectId}` : undefined;
+    const collectionError = (message: string): CoreError => new CoreError(
+        message,
+        "INVALID_COLLECTION_ACCESS",
+        { phase: "runtime", objectId: ctx.currentObjectId, path: objectPath },
+    );
+    const collectionArgumentError = (message: string): CoreError => new CoreError(
+        message,
+        "TYPE_MISMATCH",
+        { phase: "resolve", objectId: ctx.currentObjectId, path: objectPath },
+    );
+
+    return (name: string, args: TypedValue[]) => {
+        if (["count", "first", "last"].includes(name) && args.length !== 1) throw collectionArgumentError(`${name}() requires exactly one argument`);
+        if (name === "count") {
+            const arg = args[0];
+            if (!arg) throw collectionArgumentError("count() requires exactly one argument");
+            if (arg.type === "array" && Array.isArray(arg.value)) {
+                return wrapTypedValue(arg.value.length);
             }
-            
-            if (name === "first") {
-                const arg = args[0];
-                if (!arg) throw collectionArgumentError("first() requires exactly one argument");
-                if (arg.type === "array" && Array.isArray(arg.value)) {
-                    if (arg.value.length === 0) {
-                        throw collectionError("first() called on empty array");
-                    }
-                    return wrapTypedValue(arg.value[0]);
+            const val = arg.value;
+            if (arg.type === "object" && val && val.type === "collection") {
+                if (Array.isArray(val.children)) {
+                    return wrapTypedValue(val.children.length);
                 }
-                const val = arg.value;
-                if (arg.type === "object" && val && val.type === "collection") {
-                    if (Array.isArray(val.children)) {
-                        if (val.children.length === 0) {
-                            throw collectionError("first() called on empty collection");
-                        }
-                        const childId = val.children[0];
-                        const childObj = ctx.objects[childId];
-                        if (!childObj) {
-                            throw collectionError(`Resolved object ${childId} not found`);
-                        }
-                        return wrapTypedValue(childObj);
-                    }
-                }
-                if (Array.isArray(val)) {
-                    if (val.length === 0) {
-                        throw collectionError("first() called on empty list");
-                    }
-                    return wrapTypedValue(val[0]);
-                }
-                throw collectionArgumentError(`first() argument must be an array or collection, got type "${arg.type}"`);
             }
-            
-            if (name === "last") {
-                const arg = args[0];
-                if (!arg) throw collectionArgumentError("last() requires exactly one argument");
-                if (arg.type === "array" && Array.isArray(arg.value)) {
-                    if (arg.value.length === 0) {
-                        throw collectionError("last() called on empty array");
-                    }
-                    return wrapTypedValue(arg.value[arg.value.length - 1]);
-                }
-                const val = arg.value;
-                if (arg.type === "object" && val && val.type === "collection") {
-                    if (Array.isArray(val.children)) {
-                        if (val.children.length === 0) {
-                            throw collectionError("last() called on empty collection");
-                        }
-                        const childId = val.children[val.children.length - 1];
-                        const childObj = ctx.objects[childId];
-                        if (!childObj) {
-                            throw collectionError(`Resolved object ${childId} not found`);
-                        }
-                        return wrapTypedValue(childObj);
-                    }
-                }
-                if (Array.isArray(val)) {
-                    if (val.length === 0) {
-                        throw collectionError("last() called on empty list");
-                    }
-                    return wrapTypedValue(val[val.length - 1]);
-                }
-                throw collectionArgumentError(`last() argument must be an array or collection, got type "${arg.type}"`);
+            if (Array.isArray(val)) {
+                return wrapTypedValue(val.length);
             }
-            
-            return undefined;
+            throw collectionArgumentError(`count() argument must be an array or collection, got type "${arg.type}"`);
         }
+
+        if (name === "first") {
+            const arg = args[0];
+            if (!arg) throw collectionArgumentError("first() requires exactly one argument");
+            if (arg.type === "array" && Array.isArray(arg.value)) {
+                if (arg.value.length === 0) {
+                    throw collectionError("first() called on empty array");
+                }
+                return wrapTypedValue(arg.value[0]);
+            }
+            const val = arg.value;
+            if (arg.type === "object" && val && val.type === "collection") {
+                if (Array.isArray(val.children)) {
+                    if (val.children.length === 0) {
+                        throw collectionError("first() called on empty collection");
+                    }
+                    const childId = val.children[0];
+                    const childObj = ctx.objects[childId];
+                    if (!childObj) {
+                        throw collectionError(`Resolved object ${childId} not found`);
+                    }
+                    return wrapTypedValue(childObj);
+                }
+            }
+            if (Array.isArray(val)) {
+                if (val.length === 0) {
+                    throw collectionError("first() called on empty list");
+                }
+                return wrapTypedValue(val[0]);
+            }
+            throw collectionArgumentError(`first() argument must be an array or collection, got type "${arg.type}"`);
+        }
+
+        if (name === "last") {
+            const arg = args[0];
+            if (!arg) throw collectionArgumentError("last() requires exactly one argument");
+            if (arg.type === "array" && Array.isArray(arg.value)) {
+                if (arg.value.length === 0) {
+                    throw collectionError("last() called on empty array");
+                }
+                return wrapTypedValue(arg.value[arg.value.length - 1]);
+            }
+            const val = arg.value;
+            if (arg.type === "object" && val && val.type === "collection") {
+                if (Array.isArray(val.children)) {
+                    if (val.children.length === 0) {
+                        throw collectionError("last() called on empty collection");
+                    }
+                    const childId = val.children[val.children.length - 1];
+                    const childObj = ctx.objects[childId];
+                    if (!childObj) {
+                        throw collectionError(`Resolved object ${childId} not found`);
+                    }
+                    return wrapTypedValue(childObj);
+                }
+            }
+            if (Array.isArray(val)) {
+                if (val.length === 0) {
+                    throw collectionError("last() called on empty list");
+                }
+                return wrapTypedValue(val[val.length - 1]);
+            }
+            throw collectionArgumentError(`last() argument must be an array or collection, got type "${arg.type}"`);
+        }
+
+        return undefined;
     };
 }

@@ -1,7 +1,13 @@
+import { quadraticLength, cubicLength } from "./bezier-length";
+import { closedSegmentsArea } from "./segment-area";
+import { segmentEnvelopePoints } from "./segment-bounds";
+import { ellipseArcLength } from "./ellipse-length";
+import { checkFunctionArity, evaluateBuiltin, isBuiltinFunction } from "./expression-contract";
 import type { LengthUnit, RelGeoError, RelGeoErrorCode, ResolvedObject } from "./types";
 import { normalizeUnit } from "./units";
 import { intersectLines, computeIntersections, applySelector, type IntersectionSelector } from "./resolver/intersection";
 import { applyTransformPipeline } from "./resolver/transform-utils";
+import { intersectCircularBoundaries, intersectTransformedParts, mapIntersectionObject } from "./intersection-space";
 import { CoreError, hasStructuredDiagnostic, normalizeErrorCode, stripErrorCodePrefix } from "./errors";
 
 export interface EvalContext {
@@ -10,6 +16,7 @@ export interface EvalContext {
   objects?: Record<string, ResolvedObject>;
   resolveIdentifier?: (name: string) => unknown;
   parentMap?: Map<string, string>;
+  currentObjectId?: string;
 }
 
 export interface EvaluatorOptions {
@@ -32,6 +39,7 @@ export interface EvalContext {
   objects?: Record<string, ResolvedObject>;
   resolveIdentifier?: (name: string) => unknown;
   parentMap?: Map<string, string>;
+  currentObjectId?: string;
 
   // v0.4 typed extensions:
   get?: (name: string) => TypedValue | undefined;
@@ -93,6 +101,7 @@ export class Evaluator {
   private pos = 0;
   private context: EvalContext;
   private options: EvaluatorOptions;
+  private skipEvaluation = false;
 
   constructor(context: EvalContext, options: EvaluatorOptions = {}) {
     this.context = context;
@@ -215,36 +224,48 @@ export class Evaluator {
 
   private parseTernary(): TypedValue {
     let result = this.parseLogicalOr();
-    if (this.pos < this.tokens.length && this.tokens[this.pos] === "?") {
-      this.pos++;
-      const trueVal = this.parseExpression();
-      if (this.pos >= this.tokens.length || this.tokens[this.pos] !== ":") {
-        throwEvaluatorError("Expected ':' in ternary operator");
-      }
-      this.pos++;
-      const falseVal = this.parseExpression();
-      const cond = this.unwrap(result);
-      result = cond ? trueVal : falseVal;
-    }
+    if (this.tokens[this.pos] !== "?") return result;
+    this.pos++;
+    const previous = this.skipEvaluation;
+    if (!previous && result.type !== "boolean") throwEvaluatorError("Ternary condition must be boolean");
+    const condition = result.value === true;
+    try {
+      this.skipEvaluation = previous || !condition;
+      const whenTrue = this.parseExpression();
+      if (this.tokens[this.pos++] !== ":") throwEvaluatorError("Expected ':' in ternary operator");
+      this.skipEvaluation = previous || condition;
+      const whenFalse = this.parseExpression();
+      result = condition ? whenTrue : whenFalse;
+    } finally { this.skipEvaluation = previous; }
     return result;
   }
 
   private parseLogicalOr(): TypedValue {
     let result = this.parseLogicalAnd();
-    while (this.pos < this.tokens.length && this.tokens[this.pos] === "||") {
+    while (this.tokens[this.pos] === "||") {
       this.pos++;
-      const right = this.parseLogicalAnd();
-      result = { type: "boolean", value: !!(this.unwrap(result) || this.unwrap(right)) };
+      const previous = this.skipEvaluation;
+      if (!previous && result.type !== "boolean") throwEvaluatorError("Logical operands must be boolean");
+      this.skipEvaluation = previous || result.value === true;
+      let right: TypedValue;
+      try { right = this.parseLogicalAnd(); } finally { this.skipEvaluation = previous; }
+      if (!previous && result.value !== true && right.type !== "boolean") throwEvaluatorError("Logical operands must be boolean");
+      result = { type: "boolean", value: result.value === true || right.value === true };
     }
     return result;
   }
 
   private parseLogicalAnd(): TypedValue {
     let result = this.parseEquality();
-    while (this.pos < this.tokens.length && this.tokens[this.pos] === "&&") {
+    while (this.tokens[this.pos] === "&&") {
       this.pos++;
-      const right = this.parseEquality();
-      result = { type: "boolean", value: !!(this.unwrap(result) && this.unwrap(right)) };
+      const previous = this.skipEvaluation;
+      if (!previous && result.type !== "boolean") throwEvaluatorError("Logical operands must be boolean");
+      this.skipEvaluation = previous || result.value === false;
+      let right: TypedValue;
+      try { right = this.parseEquality(); } finally { this.skipEvaluation = previous; }
+      if (!previous && result.value !== false && right.type !== "boolean") throwEvaluatorError("Logical operands must be boolean");
+      result = { type: "boolean", value: result.value === true && right.value === true };
     }
     return result;
   }
@@ -260,6 +281,7 @@ export class Evaluator {
       if (token === "==" || token === "!=") {
         this.pos++;
         const right = this.parseRelational();
+        if (this.skipEvaluation) { result = { type: "number", value: 1 }; continue; }
         const lVal = this.unwrap(result);
         const rVal = this.unwrap(right);
         if (token === "==") {
@@ -281,6 +303,7 @@ export class Evaluator {
       if (token === "<" || token === ">" || token === "<=" || token === ">=") {
         this.pos++;
         const right = this.parseAdditive();
+        if (this.skipEvaluation) { result = { type: "number", value: 1 }; continue; }
         const lVal = this.unwrap(result);
         const rVal = this.unwrap(right);
         if (typeof lVal !== "number" || typeof rVal !== "number") {
@@ -305,6 +328,7 @@ export class Evaluator {
       if (token === "+" || token === "-") {
         this.pos++;
         const term = this.parseTerm();
+        if (this.skipEvaluation) { result = { type: "number", value: 1 }; continue; }
         const rVal = this.unwrap(result);
         const tVal = this.unwrap(term);
         if (
@@ -335,6 +359,7 @@ export class Evaluator {
       if (token === "*" || token === "/" || token === "%") {
         this.pos++;
         const factor = this.parseExponentiation();
+        if (this.skipEvaluation) { result = { type: "number", value: 1 }; continue; }
         const rVal = this.unwrap(result);
         const fVal = this.unwrap(factor);
         if (
@@ -358,11 +383,12 @@ export class Evaluator {
           if (result.type === "number" && factor.type === "length") {
             throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
           }
-          result = { type: result.type as "number" | "length", value: rVal / fVal };
+          result = { type: factor.type === "length" ? "number" : result.type as "number" | "length", value: rVal / fVal };
         } else if (token === "%") {
           if (result.type !== "number" || factor.type !== "number") {
             throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
           }
+          if (fVal === 0) throwEvaluatorError("Remainder by zero");
           result = { type: "number", value: rVal % fVal };
         }
       } else {
@@ -380,12 +406,15 @@ export class Evaluator {
       this.pos++;
       // Right-associative exponentiation by calling itself recursively
       const right = this.parseExponentiation();
+      if (this.skipEvaluation) return { type: "number", value: 1 };
       const lVal = this.unwrap(result);
       const rVal = this.unwrap(right);
       if (typeof lVal !== "number" || typeof rVal !== "number") {
         throwEvaluatorError("Exponentiation is only allowed on numbers");
       }
-      result = { type: "number", value: Math.pow(lVal, rVal) };
+      const power = Math.pow(lVal, rVal);
+      if (!Number.isFinite(power)) throwEvaluatorError("Exponentiation produced a non-finite result");
+      result = { type: "number", value: power };
     }
     
     return result;
@@ -428,7 +457,7 @@ export class Evaluator {
         if (!member || !/^[a-zA-Z_]/.test(member)) {
           throwEvaluatorError(`Expected member identifier after '.'`);
         }
-        result = this.evaluateMember(result, member);
+        if (!this.skipEvaluation) result = this.evaluateMember(result, member);
       } else if (nextToken === "[") {
         this.pos++; // consume '['
         const indexExpressions: TypedValue[] = [this.parseExpression()];
@@ -439,7 +468,7 @@ export class Evaluator {
         if (this.tokens[this.pos++] !== "]") {
           throwEvaluatorError("Missing closing bracket ']'");
         }
-        result = this.evaluateIndex(result, indexExpressions.length === 1 ? indexExpressions[0] : indexExpressions);
+        if (!this.skipEvaluation) result = this.evaluateIndex(result, indexExpressions.length === 1 ? indexExpressions[0] : indexExpressions);
       } else {
         break;
       }
@@ -504,7 +533,8 @@ export class Evaluator {
     this.pos++;
 
     if (token.startsWith('"') || token.startsWith("'")) {
-      return { type: "string", value: token.slice(1, -1) };
+      const raw = token.slice(1, -1);
+      return { type: "string", value: raw.replace(/\\([\\'"])/g, "$1") };
     }
 
     if (token === "(") {
@@ -517,6 +547,7 @@ export class Evaluator {
 
     if (token === "-") {
       const factor = this.parseFactor();
+      if (this.skipEvaluation) return { type: "number", value: 1 };
       const val = this.unwrap(factor);
       if (!this.isNumericType(factor) || typeof val !== "number") {
         throwEvaluatorError("Unary minus can only be applied to numbers");
@@ -526,9 +557,13 @@ export class Evaluator {
 
     if (token === "!") {
       const factor = this.parseFactor();
+      if (this.skipEvaluation) return { type: "number", value: 1 };
       const val = this.unwrap(factor);
+      if (factor.type !== "boolean") throwEvaluatorError("Logical operand must be boolean");
       return { type: "boolean", value: !val };
     }
+
+    if (token === "true" || token === "false") return { type: "boolean", value: token === "true" };
 
     // Check if it's an identifier (variable or function)
     if (/^[a-zA-Z_]/.test(token)) {
@@ -578,6 +613,9 @@ export class Evaluator {
             throwEvaluatorError(`Expected ')' after geometry function ${token}`);
           }
           this.pos++; // consume ')'
+
+          checkFunctionArity(token, args.length);
+          if (this.skipEvaluation) return { type: "number", value: 1 };
 
           // Syntax-check mode: just verify the call is structurally valid, return dummy value
           // before requiring a geometry context. The validator's syntax-only
@@ -643,26 +681,21 @@ export class Evaluator {
           let computedVal: any;
 
           if (token === "distance") {
-            const obj1 = lookupObj(args[0], "distance");
-            const obj2 = lookupObj(args[1], "distance");
-            if (!obj1 || !obj2) computedVal = 0;
-            else {
-              const p1 = this.getPointFromObject(obj1);
-              const p2 = this.getPointFromObject(obj2);
-              computedVal = Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
-            }
+            const p1 = this.resolvePointLikeArg(args[0]);
+            const p2 = this.resolvePointLikeArg(args[1]);
+            computedVal = Math.hypot(p2.x - p1.x, p2.y - p1.y);
           } else if (token === "length") {
             const obj = lookupObj(args[0], "length");
             if (!obj) computedVal = 0;
-            else computedVal = this.getLengthFromObject(obj, args[0]);
+            else computedVal = this.getLengthFromObject(this.queryObject(obj, args[0]), args[0]);
           } else if (token === "perimeter") {
             const obj = lookupObj(args[0], "perimeter");
             if (!obj) computedVal = 0;
-            else computedVal = this.getPerimeterFromObject(obj, args[0]);
+            else computedVal = this.getPerimeterFromObject(this.queryObject(obj, args[0]), args[0]);
           } else if (token === "area") {
             const obj = lookupObj(args[0], "area");
             if (!obj) computedVal = 0;
-            else computedVal = this.getAreaFromObject(obj, args[0]);
+            else computedVal = this.getAreaFromObject(this.queryObject(obj, args[0]), args[0]);
           } else if (token === "bbox") {
             const obj = lookupObj(args[0], "bbox");
             if (!obj) {
@@ -678,7 +711,7 @@ export class Evaluator {
                 }
               };
             }
-            const bbox = this.getBoundingBoxForObject(obj, args[0]);
+            const bbox = this.getWorldBoundingBoxForObject(obj, args[0]);
             return {
               type: "bbox2d" as const,
               value: {
@@ -693,31 +726,31 @@ export class Evaluator {
           } else if (token === "width") {
             const obj = lookupObj(args[0], "width");
             if (!obj) computedVal = 0;
-            else computedVal = this.getBoundingBoxForObject(obj, args[0]).width;
+            else computedVal = this.getWorldBoundingBoxForObject(obj, args[0]).width;
           } else if (token === "height") {
             const obj = lookupObj(args[0], "height");
             if (!obj) computedVal = 0;
-            else computedVal = this.getBoundingBoxForObject(obj, args[0]).height;
+            else computedVal = this.getWorldBoundingBoxForObject(obj, args[0]).height;
           } else if (token === "minX") {
             const obj = lookupObj(args[0], "minX");
             if (!obj) computedVal = 0;
-            else computedVal = this.getBoundingBoxForObject(obj, args[0]).x;
+            else computedVal = this.getWorldBoundingBoxForObject(obj, args[0]).x;
           } else if (token === "maxX") {
             const obj = lookupObj(args[0], "maxX");
             if (!obj) computedVal = 0;
             else {
-              const bbox = this.getBoundingBoxForObject(obj, args[0]);
+              const bbox = this.getWorldBoundingBoxForObject(obj, args[0]);
               computedVal = bbox.x + bbox.width;
             }
           } else if (token === "minY") {
             const obj = lookupObj(args[0], "minY");
             if (!obj) computedVal = 0;
-            else computedVal = this.getBoundingBoxForObject(obj, args[0]).y;
+            else computedVal = this.getWorldBoundingBoxForObject(obj, args[0]).y;
           } else if (token === "maxY") {
             const obj = lookupObj(args[0], "maxY");
             if (!obj) computedVal = 0;
             else {
-              const bbox = this.getBoundingBoxForObject(obj, args[0]);
+              const bbox = this.getWorldBoundingBoxForObject(obj, args[0]);
               computedVal = bbox.y + bbox.height;
             }
           } else if (token === "midpoint") {
@@ -726,9 +759,8 @@ export class Evaluator {
             computedVal = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
           } else if (token === "polar") {
             const center = this.resolvePointLikeArg(args[0]);
-            const subEval = new Evaluator(this.context, this.options);
-            const radius = Number(subEval.evaluate(args[1]));
-            const angle = Number(subEval.evaluate(args[2]));
+            const radius = this.numericQueryArgument(args[1], true, token);
+            const angle = this.numericQueryArgument(args[2], false, token);
             if (Number.isNaN(radius) || Number.isNaN(angle)) {
               throwEvaluatorError(`Invalid arguments in polar(${args.join(", ")})`);
             }
@@ -739,31 +771,38 @@ export class Evaluator {
           } else if (token === "angleBetween") {
             const p1 = this.resolvePointLikeArg(args[0]);
             const p2 = this.resolvePointLikeArg(args[1]);
+            if (p1.x === p2.x && p1.y === p2.y) throwEvaluatorError("angleBetween() requires distinct points", "INVALID_EXPRESSION");
             computedVal = Math.atan2(p2.y - p1.y, p2.x - p1.x);
           } else if (token === "pointAt") {
             const obj = lookupObj(args[0], "pointAt");
             if (!obj) computedVal = 0;
             else {
-              const subEval = new Evaluator(this.context, this.options);
-              const t = Number(subEval.evaluate(args[1]));
+                const t = this.numericQueryArgument(args[1], false, token);
       this.validatePathParameter(t, args[0], "pointAt");
-              computedVal = this.getPointAtObject(obj, t, args[0]);
+              computedVal = this.getPointAtObject(this.queryObject(obj, args[0]), t, args[0]);
             }
           } else if (token === "closestPoint") {
-            const refObj = lookupObj(args[0], "closestPoint");
+            const ref = this.resolvePointLikeArg(args[0]);
             const targetObj = lookupObj(args[1], "closestPoint");
-            if (!refObj || !targetObj) computedVal = 0;
-            else computedVal = this.getClosestPoint(this.getPointFromObject(refObj), targetObj, args[1]);
+            computedVal = targetObj
+              ? targetObj.type === "point"
+                ? this.resolvePointLikeArg(args[1])
+                : this.getClosestPoint(ref, targetObj.type === "line"
+                  ? this.queryLine(targetObj, args[1]) : this.queryObject(targetObj, args[1]), args[1])
+              : 0;
           } else if (token === "project") {
             const point = this.resolvePointLikeArg(args[0]);
             const targetObj = lookupObj(args[1], "project");
             if (!targetObj) computedVal = 0;
-            else computedVal = this.projectPointToLine(point, targetObj, args[1]);
+            else computedVal = this.projectPointToLine(point, this.queryLine(targetObj, args[1]), args[1]);
           } else if (token === "reflect") {
             const point = this.resolvePointLikeArg(args[0]);
             const targetObj = lookupObj(args[1], "reflect");
             if (!targetObj) computedVal = 0;
-            else computedVal = this.reflectPointAgainstTarget(point, targetObj, args[1]);
+            else computedVal = this.reflectPointAgainstTarget(point,
+              targetObj.type === "point"
+                ? { ...targetObj, ...this.resolvePointLikeArg(args[1]) }
+                : this.queryLine(targetObj, args[1]), args[1]);
           } else if (token === "toWorld") {
             const point = this.resolvePointLikeArg(args[0]);
             computedVal = this.transformPointForObject(point, args[1], "world");
@@ -774,19 +813,17 @@ export class Evaluator {
             const obj = lookupObj(args[0], "tangentAt");
             if (!obj) computedVal = 0;
             else {
-              const subEval = new Evaluator(this.context, this.options);
-              const t = Number(subEval.evaluate(args[1]));
+                const t = this.numericQueryArgument(args[1], false, token);
               this.validatePathParameter(t, args[0], "tangentAt");
-              computedVal = this.getTangentAtObject(obj, t, args[0]);
+              computedVal = this.getTangentAtObject(this.queryObject(obj, args[0]), t, args[0]);
             }
           } else if (token === "normalAt") {
             const obj = lookupObj(args[0], "normalAt");
             if (!obj) computedVal = 0;
             else {
-              const subEval = new Evaluator(this.context, this.options);
-              const t = Number(subEval.evaluate(args[1]));
+                const t = this.numericQueryArgument(args[1], false, token);
               this.validatePathParameter(t, args[0], "normalAt");
-              computedVal = this.getNormalAtObject(obj, t, args[0]);
+              computedVal = this.getNormalAtObject(this.queryObject(obj, args[0]), t, args[0]);
             }
           } else if (token === "frameAt") {
             const obj = lookupObj(args[0], "frameAt");
@@ -801,15 +838,15 @@ export class Evaluator {
                 }
               };
             } else {
-              const subEval = new Evaluator(this.context, this.options);
-              const t = Number(subEval.evaluate(args[1]));
+                const t = this.numericQueryArgument(args[1], false, token);
               if (!Number.isFinite(t)) throwEvaluatorError(`FRAME_RESOLUTION_FAILED: parameter t must be finite, got ${t}`);
               if (t < 0 || t > 1) {
                 throwEvaluatorError(`FRAME_RESOLUTION_FAILED: parameter t must be between 0 and 1, got ${t}`);
               }
-              const point = this.getPointAtObject(obj, t, args[0]);
-              const tangent = this.getTangentAtObject(obj, t, args[0]);
-              const normal = this.getNormalAtObject(obj, t, args[0]);
+              const query = this.queryObject(obj, args[0]);
+              const point = this.getPointAtObject(query, t, args[0]);
+              const tangent = this.getTangentAtObject(query, t, args[0]);
+              const normal = this.getNormalAtObject(query, t, args[0]);
               const angle = Math.atan2(tangent.y, tangent.x);
               return {
                 type: "frame2d" as const,
@@ -825,12 +862,11 @@ export class Evaluator {
             const obj = lookupObj(args[0], "tAtLength");
             if (!obj) computedVal = 0;
             else {
-              const subEval = new Evaluator(this.context, this.options);
-              const targetLen = Number(subEval.evaluate(args[1]));
+                const targetLen = this.numericQueryArgument(args[1], true, token);
               if (!Number.isFinite(targetLen)) {
                 throwEvaluatorError(`INVALID_T_AT_LENGTH: targetLength must be finite, got ${targetLen}`);
               }
-              computedVal = this.getTAtLengthFromObject(obj, targetLen, args[0]);
+              computedVal = this.getTAtLengthFromObject(this.queryObject(obj, args[0]), targetLen, args[0]);
             }
           } else if (token === "intersection") {
             if (args.length < 2) throwEvaluatorError(`intersection() requires at least 2 arguments`);
@@ -839,7 +875,7 @@ export class Evaluator {
             if (!obj1 || !obj2) computedVal = 0;
             else {
               const label = `intersection(${args[0]}, ${args[1]})`;
-              const candidates = computeIntersections(obj1, obj2, label);
+              const candidates = this.intersectInQuerySpace(obj1, args[0], obj2, args[1], label);
 
               // Parse optional selector (3rd arg)
               let selector: IntersectionSelector | undefined;
@@ -853,12 +889,14 @@ export class Evaluator {
                   const refId = raw.slice(8, -1);
                   const refObj = this.context.objects[refId];
                   if (!refObj) throwEvaluatorError(`Unknown reference in nearest(): ${refId}`);
-                  selector = { nearest: this.getPointFromObject(refObj) };
+                  selector = { nearest: this.resolvePointLikeArg(refId) };
                 } else if (raw.startsWith("farthest(") && raw.endsWith(")")) {
                   const refId = raw.slice(9, -1);
                   const refObj = this.context.objects[refId];
                   if (!refObj) throwEvaluatorError(`Unknown reference in farthest(): ${refId}`);
-                  selector = { farthest: this.getPointFromObject(refObj) };
+                  selector = { farthest: this.resolvePointLikeArg(refId) };
+                } else if (/^index\([+-]?\d+\)$/.test(raw)) {
+                  selector = { index: parseInt(raw.slice(6, -1), 10) };
                 } else if (raw.startsWith("{") && raw.endsWith("}")) {
                   // Support {index: n}
                   const match = raw.match(/\{\s*index\s*:\s*([+-]?\d+)\s*\}/);
@@ -876,6 +914,10 @@ export class Evaluator {
             }
           }
 
+          if (["distance", "length", "perimeter", "width", "height", "minX", "maxX", "minY", "maxY"].includes(token)) {
+            return { type: "length", value: computedVal };
+          }
+          if (token === "tangentAt" || token === "normalAt") return { type: "vector", value: computedVal };
           return this.wrap(computedVal);
         }
 
@@ -894,43 +936,20 @@ export class Evaluator {
         }
         this.pos++; // consume ')'
 
-        const unwrappedArgs = args.map((a) => this.unwrap(a));
-
-        switch (token) {
-          case "min": return { type: "number", value: Math.min(...unwrappedArgs) };
-          case "max": return { type: "number", value: Math.max(...unwrappedArgs) };
-          case "abs": return { type: "number", value: Math.abs(unwrappedArgs[0] || 0) };
-          case "clamp": return { type: "number", value: Math.min(Math.max(unwrappedArgs[0] || 0, unwrappedArgs[1] || 0), unwrappedArgs[2] || 0) };
-          case "sin": return { type: "number", value: Math.sin(unwrappedArgs[0] || 0) };
-          case "cos": return { type: "number", value: Math.cos(unwrappedArgs[0] || 0) };
-          case "tan": return { type: "number", value: Math.tan(unwrappedArgs[0] || 0) };
-          case "sqrt": return { type: "number", value: Math.sqrt(unwrappedArgs[0] || 0) };
-          case "pow": return { type: "number", value: Math.pow(unwrappedArgs[0] || 0, unwrappedArgs[1] || 0) };
-          case "round": return { type: "number", value: Math.round(unwrappedArgs[0] || 0) };
-          case "floor": return { type: "number", value: Math.floor(unwrappedArgs[0] || 0) };
-          case "ceil": return { type: "number", value: Math.ceil(unwrappedArgs[0] || 0) };
-          case "concat": return { type: "string", value: unwrappedArgs.map(String).join("") };
-          case "charAt": {
-            const str = String(unwrappedArgs[0] || "");
-            const idx = Math.floor(Number(unwrappedArgs[1]) || 0);
-            return { type: "string", value: str.charAt(idx) };
-          }
-          case "format": {
-            let fmt = String(unwrappedArgs[0] || "");
-            for (let i = 1; i < unwrappedArgs.length; i++) {
-              fmt = fmt.replace(`{${i - 1}}`, String(unwrappedArgs[i] !== undefined ? unwrappedArgs[i] : ""));
-            }
-            return { type: "string", value: fmt };
-          }
-          default: {
-            if (this.context.callFunction) {
-              const res = this.context.callFunction(token, args);
-              if (res !== undefined) return res;
-            }
-            throwEvaluatorError(`Unknown function: ${token}`);
-          }
+        checkFunctionArity(token, args.length);
+        if (this.skipEvaluation) {
+          if (!isBuiltinFunction(token)) throwEvaluatorError(`Unknown function: ${token}`);
+          return { type: "number", value: 1 };
         }
+        const builtin = evaluateBuiltin(token, args);
+        if (builtin) return builtin;
+        const custom = this.context.callFunction?.(token, args);
+        if (custom !== undefined) return custom;
+        throwEvaluatorError(`Unknown function: ${token}`);
       }
+
+
+      if (this.skipEvaluation) return { type: "number", value: 1 };
 
       // 1. Dynamic Hook Resolution (Priority)
       if (this.context.get) {
@@ -1001,25 +1020,107 @@ export class Evaluator {
     return { x: 0, y: 0 };
   }
 
+  private numericQueryArgument(arg: string, allowLength: boolean, functionName: string): number {
+    const result = new Evaluator(this.context, this.options).evaluateTyped(arg);
+    if ((result.type !== "number" && !(allowLength && result.type === "length")) ||
+        typeof result.value !== "number" || (!Number.isFinite(result.value) && functionName === "polar")) {
+      throwEvaluatorError(`${functionName}() requires a finite ${allowLength ? "number or length" : "number"}`, "INVALID_EXPRESSION");
+    }
+    return result.value;
+  }
+
   private resolvePointLikeArg(arg: string): { x: number; y: number } {
-    if (this.context.resolveIdentifier) {
-      const resolved = this.context.resolveIdentifier(arg);
-      if (resolved && typeof resolved === "object" && "x" in (resolved as any) && "y" in (resolved as any)) {
-        return resolved as { x: number; y: number };
+    const obj = this.context.objects?.[arg];
+    if (obj) {
+      if (obj.type !== "point") throwEvaluatorError(`Expected point, got ${obj.type}: ${arg}`);
+      return applyTransformPipeline({ x: obj.x, y: obj.y }, this.queryTransforms(arg, true));
+    }
+    const value = new Evaluator(this.context, this.options).evaluate(arg);
+    if (value && typeof value === "object" && typeof value.x === "number" && typeof value.y === "number" &&
+        (!("type" in value) || value.type === "point")) return { x: value.x, y: value.y };
+    throwEvaluatorError(`Expected point: ${arg}`);
+  }
+
+  // Express a referenced object in the requester's coordinate space. Objects
+  // sharing a group communicate in that group's pre-transform space.
+  private queryTransforms(id: string, includeTarget: boolean): NonNullable<ResolvedObject["transform"]> {
+    const parents = this.context.parentMap;
+    const requester = new Set<string>();
+    for (let p = this.context.currentObjectId; p && !requester.has(p); p = parents?.get(p)) requester.add(p);
+    const pipeline: NonNullable<ResolvedObject["transform"]> = [];
+    const seen = new Set<string>();
+    for (let p: string | undefined = id; p && !requester.has(p) && !seen.has(p); p = parents?.get(p)) {
+      seen.add(p);
+      if ((includeTarget || p !== id) && this.context.objects?.[p]?.transform) {
+        pipeline.unshift(...this.context.objects[p].transform!);
       }
     }
+    return pipeline;
+  }
 
-    if (!this.context.objects) {
-      throwEvaluatorError(`Cannot resolve point-like argument: ${arg}`);
+  private queryObject(obj: ResolvedObject, id: string): any {
+    const outer = this.queryTransforms(id, false);
+    const all = this.queryTransforms(id, true);
+    if (!all.length) return obj;
+    // A clone already evaluates its target's transform. The wrapper contributes
+    // only the ancestor transforms and leaves the original object unchanged.
+    return { id: `__query__${id}`, type: "clone", of: id, transform: outer };
+  }
+
+  private queryLine(obj: any, id: string): any {
+    if (obj.type !== "line") return obj;
+    const transform = this.queryTransforms(id, true);
+    if (!transform.length) return obj;
+    const a = applyTransformPipeline({ x: obj.x1, y: obj.y1 }, transform);
+    const b = applyTransformPipeline({ x: obj.x2, y: obj.y2 }, transform);
+    return { ...obj, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+  }
+
+  private intersectInQuerySpace(a: ResolvedObject, aId: string, b: ResolvedObject, bId: string, label: string) {
+    const ta = this.queryTransforms(aId, true), tb = this.queryTransforms(bId, true);
+    if (!ta.length && !tb.length) return computeIntersections(a, b, label);
+    if ((a.type === "circle" || a.type === "arc") && (b.type === "circle" || b.type === "arc")) {
+      // Both inverse spaces must exist, including when A is collapsed.
+      this.applyInverseTransformPipeline({ x: 0, y: 0 }, ta);
+      this.applyInverseTransformPipeline({ x: 0, y: 0 }, tb);
+      const boundary = (o: typeof a) => ({
+        cx: o.cx!, cy: o.cy!, radius: o.radius!,
+        ...(o.type === "arc" ? { startAngle: o.startAngle, endAngle: o.endAngle, sweep: o.sweep } : {}),
+      });
+      const points = intersectCircularBoundaries(boundary(a), boundary(b), p =>
+        this.applyInverseTransformPipeline(applyTransformPipeline(p, ta), tb));
+      const world = points.map(p => applyTransformPipeline(p, ta));
+      world.sort((p, q) => Math.abs(p.x - q.x) < 1e-9 ? p.y - q.y : p.x - q.x);
+      return world.filter((p, i) => !i || Math.abs(p.x - world[i - 1].x) >= 1e-9 ||
+        Math.abs(p.y - world[i - 1].y) >= 1e-9);
     }
-
-    const obj = this.context.objects[arg];
-    if (!obj) throwEvaluatorError(`Unknown object in point-like argument: ${arg}`);
-    return this.getPointFromObject(obj);
+    // Use a circular boundary's local space when possible. This also handles
+    // a nonuniformly scaled circle intersecting a line without approximating it.
+    const circular = (o: ResolvedObject) => o.type === "circle" || o.type === "arc";
+    const frame = circular(a) ? ta : circular(b) ? tb : [];
+    const toFrame = (p: { x: number; y: number }, pipeline: typeof ta) =>
+      this.applyInverseTransformPipeline(applyTransformPipeline(p, pipeline), frame);
+    let left: any, right: any;
+    try {
+      left = circular(a) && frame === ta ? a : mapIntersectionObject(a, p => toFrame(p, ta));
+      right = circular(b) && frame === tb ? b : mapIntersectionObject(b, p => toFrame(p, tb));
+    } catch (error) {
+      if ((error as { code?: string }).code !== "UNSUPPORTED_FEATURE") throw error;
+      const aToWorld = (p: { x: number; y: number }) => applyTransformPipeline(p, ta);
+      const bToWorld = (p: { x: number; y: number }) => applyTransformPipeline(p, tb);
+      return intersectTransformedParts(a, b,
+        p => this.applyInverseTransformPipeline(aToWorld(p), tb),
+        p => this.applyInverseTransformPipeline(bToWorld(p), ta), aToWorld, bToWorld, label);
+    }
+    const points = computeIntersections(left, right, label).map(p => applyTransformPipeline(p, frame));
+    const sorted = points.sort((p, q) => Math.abs(p.x - q.x) < 1e-9 ? p.y - q.y : p.x - q.x);
+    return sorted.filter((p, i) => !i || Math.abs(p.x - sorted[i - 1].x) >= 1e-9 ||
+      Math.abs(p.y - sorted[i - 1].y) >= 1e-9);
   }
 
   private isGeometryOperationObject(obj: any): boolean {
     return (
+      obj?.type === "clone" ||
       obj?.type === "translate" ||
       obj?.type === "rotate" ||
       obj?.type === "scale" ||
@@ -1029,12 +1130,13 @@ export class Evaluator {
   }
 
   private getGeometryOperationTarget(obj: any, label: string): any {
-    if (!this.context.objects || !obj?.target) {
+    const targetId = obj?.type === "clone" ? obj.of : obj?.target;
+    if (!this.context.objects || !targetId) {
       throwEvaluatorError(`Operation object "${label}" does not expose a resolvable target`);
     }
-    const target = this.context.objects[obj.target];
+    const target = this.context.objects[targetId];
     if (!target) {
-      throwEvaluatorError(`Operation target "${obj.target}" not found for "${label}"`);
+      throwEvaluatorError(`Operation target "${targetId}" not found for "${label}"`);
     }
     return target;
   }
@@ -1046,8 +1148,50 @@ export class Evaluator {
 
   private getGeometryOperationPointAt(obj: any, t: number, label: string): { x: number; y: number } {
     const target = this.getGeometryOperationTarget(obj, label);
-    const point = this.getPointAtObject(target, obj.type === "reverse" ? 1 - t : t, obj.target);
+    const point = this.getPointAtObject(target, obj.type === "reverse" ? 1 - t : t, target.id);
+    if (!this.isGeometryOperationObject(target) && target.transform?.length) {
+      return this.applyGeometryOperationPoint(applyTransformPipeline(point, target.transform), obj);
+    }
     return this.applyGeometryOperationPoint(point, obj);
+  }
+
+  private transformedLength(obj: any, t: number, label: string): number {
+    type Point = { x: number; y: number };
+    const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+    const point = (u: number) => this.getGeometryOperationPointAt(obj, u, label);
+    const target = this.getGeometryOperationTarget(obj, label);
+    if (target.type === "rect") {
+      const { width: w, height: h } = target;
+      const perimeter = 2 * (w + h);
+      const stops = [0, w / perimeter, (w + h) / perimeter, (2 * w + h) / perimeter, 1]
+        .filter(u => u < t).concat(t);
+      return stops.slice(1).reduce((sum, u, i) => sum + distance(point(stops[i]), point(u)), 0);
+    }
+    const integrate = (a: number, b: number, p: Point, q: Point, depth: number): number => {
+      const m = (a + b) / 2, r = point(m);
+      const chord = distance(p, q), split = distance(p, r) + distance(r, q);
+      if (depth === 0 || split - chord <= 1e-10 * Math.max(1, split)) return split;
+      return integrate(a, m, p, r, depth - 1) + integrate(m, b, r, q, depth - 1);
+    };
+    let total = 0, p = point(0);
+    for (let i = 1; i <= 16; i++) {
+      const b = t * i / 16, q = point(b);
+      total += integrate(t * (i - 1) / 16, b, p, q, 18);
+      p = q;
+    }
+    return total;
+  }
+
+  private operationSimilarityScale(obj: any, target: any): number | null {
+    const map = (p: { x: number; y: number }) => this.applyGeometryOperationPoint(
+      !this.isGeometryOperationObject(target) && target.transform?.length
+        ? applyTransformPipeline(p, target.transform) : p, obj);
+    const o = map({ x: 0, y: 0 }), a = map({ x: 1, y: 0 }), b = map({ x: 0, y: 1 });
+    const ux = a.x - o.x, uy = a.y - o.y, vx = b.x - o.x, vy = b.y - o.y;
+    const u = Math.hypot(ux, uy), v = Math.hypot(vx, vy);
+    const tolerance = 1e-10 * Math.max(1, u * u, v * v);
+    return Math.abs(u * u - v * v) <= tolerance && Math.abs(ux * vx + uy * vy) <= tolerance
+      ? (u + v) / 2 : null;
   }
 
   private validatePathParameter(t: number, label: string, query: string): void {
@@ -1059,18 +1203,9 @@ export class Evaluator {
   private getLengthFromObject(obj: any, label: string): number {
     if (this.isGeometryOperationObject(obj)) {
       const target = this.getGeometryOperationTarget(obj, label);
-      if (obj.type !== "scale") {
-        return this.getLengthFromObject(target, obj.target);
-      }
-      let total = 0;
-      let prev = this.getGeometryOperationPointAt(obj, 0, label);
-      const steps = 64;
-      for (let i = 1; i <= steps; i++) {
-        const next = this.getGeometryOperationPointAt(obj, i / steps, label);
-        total += Math.hypot(next.x - prev.x, next.y - prev.y);
-        prev = next;
-      }
-      return total;
+      const scale = this.operationSimilarityScale(obj, target);
+      return scale === null ? this.transformedLength(obj, 1, label)
+        : scale * this.getLengthFromObject(target, target.id);
     }
 
     if (obj.type === "line") {
@@ -1082,25 +1217,30 @@ export class Evaluator {
     if (obj.type === "circle") {
       return 2 * Math.PI * obj.radius;
     }
-    if (obj.type === "ellipse") {
-      const h = Math.pow(obj.rx - obj.ry, 2) / Math.pow(obj.rx + obj.ry, 2);
-      return Math.PI * (obj.rx + obj.ry) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
-    }
+    if (obj.type === "ellipse") return ellipseArcLength(obj.rx, obj.ry);
+
     if (obj.type === "arc") {
-      if (obj.radius === undefined || obj.startAngle === undefined || obj.endAngle === undefined) {
+      let start = obj.startAngle, end = obj.endAngle;
+      if (start === undefined && obj.cx !== undefined) {
+        start = Math.atan2(obj.y1 - obj.cy, obj.x1 - obj.cx);
+        end = Math.atan2(obj.y2 - obj.cy, obj.x2 - obj.cx);
+        if (obj.sweep === 1 && end < start) end += Math.PI * 2;
+        if (obj.sweep === 0 && end > start) end -= Math.PI * 2;
+      }
+      if (obj.radius === undefined || start === undefined || end === undefined) {
         throwEvaluatorError(`Arc "${label}" does not expose a resolvable length`);
       }
-      return obj.radius * Math.abs(obj.endAngle - obj.startAngle);
+      return obj.radius * Math.abs(end - start);
     }
     if (obj.type === "quadratic") {
-      return this.approximateQuadraticLength(
+      return quadraticLength(
         { x: obj.x1, y: obj.y1 },
         { x: obj.cpx, y: obj.cpy },
         { x: obj.x2, y: obj.y2 }
       );
     }
     if (obj.type === "cubic") {
-      return this.approximateCubicLength(
+      return cubicLength(
         { x: obj.x1, y: obj.y1 },
         { x: obj.cp1x, y: obj.cp1y },
         { x: obj.cp2x, y: obj.cp2y },
@@ -1122,14 +1262,14 @@ export class Evaluator {
             return total + segment.radius * Math.abs(endAngle - startAngle);
           }
           if (segment.type === "quadratic") {
-            return total + this.approximateQuadraticLength(
+            return total + quadraticLength(
               { x: segment.x1, y: segment.y1 },
               { x: segment.cpx, y: segment.cpy },
               { x: segment.x2, y: segment.y2 }
             );
           }
           if (segment.type === "cubic") {
-            return total + this.approximateCubicLength(
+            return total + cubicLength(
               { x: segment.x1, y: segment.y1 },
               { x: segment.cp1x, y: segment.cp1y },
               { x: segment.cp2x, y: segment.cp2y },
@@ -1158,14 +1298,14 @@ export class Evaluator {
             return total + segment.radius * Math.abs(endAngle - startAngle);
           }
           if (segment.type === "quadratic") {
-            return total + this.approximateQuadraticLength(
+            return total + quadraticLength(
               { x: segment.x1, y: segment.y1 },
               { x: segment.cpx, y: segment.cpy },
               { x: segment.x2, y: segment.y2 }
             );
           }
           if (segment.type === "cubic") {
-            return total + this.approximateCubicLength(
+            return total + cubicLength(
               { x: segment.x1, y: segment.y1 },
               { x: segment.cp1x, y: segment.cp1y },
               { x: segment.cp2x, y: segment.cp2y },
@@ -1212,9 +1352,50 @@ export class Evaluator {
       return this.getLengthFromObject(obj, label) + this.getHolePerimeter(obj, label);
     }
     if (this.isGeometryOperationObject(obj)) {
-      return this.getLengthFromObject(obj, label);
+      const target = this.getGeometryOperationTarget(obj, label);
+      const scale = this.operationSimilarityScale(obj, target);
+      return scale === null ? this.getLengthFromObject(obj, label) +
+        this.transformedHolePerimeter(target, p => this.applyGeometryOperationPoint(p, obj))
+        : scale * this.getPerimeterFromObject(target, target.id);
     }
     throwEvaluatorError(`Unknown or invalid object in perimeter: ${label}`);
+  }
+
+  private transformedHolePerimeter(obj: any, outer: (p: { x: number; y: number }) => { x: number; y: number }): number {
+    type Point = { x: number; y: number };
+    const map = (p: Point) => outer(obj.transform?.length ? applyTransformPipeline(p, obj.transform) : p);
+    if (this.isGeometryOperationObject(obj)) {
+      return this.transformedHolePerimeter(this.getGeometryOperationTarget(obj, obj.id), map);
+    }
+    const segmentLength = (s: any): number => {
+      const p = map({ x: s.x1, y: s.y1 }), q = map({ x: s.x2, y: s.y2 });
+      if (s.type === "line") return Math.hypot(q.x - p.x, q.y - p.y);
+      if (s.type === "quadratic") return quadraticLength(p, map({ x: s.cpx, y: s.cpy }), q);
+      if (s.type === "cubic") return cubicLength(p, map({ x: s.cp1x, y: s.cp1y }), map({ x: s.cp2x, y: s.cp2y }), q);
+      if (s.type !== "arc") throwEvaluatorError("Invalid hole segment", "INVALID_EXPRESSION");
+      const c = map({ x: s.cx, y: s.cy });
+      const a = map({ x: s.cx + s.radius, y: s.cy });
+      const b = map({ x: s.cx, y: s.cy + s.radius });
+      const start = Math.atan2(s.y1 - s.cy, s.x1 - s.cx);
+      let end = Math.atan2(s.y2 - s.cy, s.x2 - s.cx);
+      if (s.sweep === 1 && end < start) end += 2 * Math.PI;
+      if (s.sweep === 0 && end > start) end -= 2 * Math.PI;
+      const speed = (t: number) => Math.hypot(
+        -(a.x - c.x) * Math.sin(t) + (b.x - c.x) * Math.cos(t),
+        -(a.y - c.y) * Math.sin(t) + (b.y - c.y) * Math.cos(t));
+      const simpson = (l: number, r: number) => (r - l) * (speed(l) + 4 * speed((l + r) / 2) + speed(r)) / 6;
+      const integrate = (l: number, r: number, whole: number, depth: number): number => {
+        const m = (l + r) / 2, left = simpson(l, m), right = simpson(m, r);
+        if (!depth || Math.abs(left + right - whole) <= 1e-10 * Math.max(1, Math.abs(whole))) {
+          return left + right + (left + right - whole) / 15;
+        }
+        return integrate(l, m, left, depth - 1) + integrate(m, r, right, depth - 1);
+      };
+      const l = Math.min(start, end), r = Math.max(start, end);
+      return integrate(l, r, simpson(l, r), 18);
+    };
+    return (obj.holes ?? []).reduce((sum: number, hole: any) =>
+      sum + (hole.segments ?? []).reduce((n: number, s: any) => n + segmentLength(s), 0), 0);
   }
 
   private getAreaFromObject(obj: any, label: string): number {
@@ -1227,11 +1408,14 @@ export class Evaluator {
     }
     if (this.isGeometryOperationObject(obj)) {
       const target = this.getGeometryOperationTarget(obj, label);
-      const baseArea = this.getAreaFromObject(target, obj.target);
-      if (obj.type !== "scale") return baseArea;
-      const scaleOp = obj.transform?.find((entry: any) => entry.type === "scale");
-      if (!scaleOp) return baseArea;
-      return baseArea * Math.abs(scaleOp.factor[0] * scaleOp.factor[1]);
+      const baseArea = this.getAreaFromObject(target, target.id);
+      const map = (p: { x: number; y: number }) => this.applyGeometryOperationPoint(
+        !this.isGeometryOperationObject(target) && target.transform?.length
+          ? applyTransformPipeline(p, target.transform) : p, obj);
+      const origin = map({ x: 0, y: 0 });
+      const u = map({ x: 1, y: 0 });
+      const v = map({ x: 0, y: 1 });
+      return baseArea * Math.abs((u.x - origin.x) * (v.y - origin.y) - (u.y - origin.y) * (v.x - origin.x));
     }
 
     if (obj.type === "rect") return this.subtractHoleArea(obj.width * obj.height, obj);
@@ -1267,6 +1451,51 @@ export class Evaluator {
     } catch {
       return null;
     }
+  }
+
+  private getWorldBoundingBoxForObject(obj: any, label: string) {
+    type Point = { x: number; y: number };
+    const ancestors = this.queryTransforms(label, false);
+    const points = (item: any, outer: (p: Point) => Point, seen: Set<string>): Point[] => {
+      if (seen.has(item.id)) throwEvaluatorError(`Circular geometry reference: ${item.id}`);
+      const next = new Set(seen).add(item.id);
+      const map = (p: Point) => outer(item.transform?.length ? applyTransformPipeline(p, item.transform) : p);
+      if (this.isGeometryOperationObject(item)) {
+        return points(this.getGeometryOperationTarget(item, item.id), map, next);
+      }
+      if (item.type === "group") {
+        return (item.children ?? []).flatMap((id: string) => {
+          const child = this.context.objects?.[id];
+          if (!child) return [];
+          return points(child, map, next);
+        });
+      }
+      if (item.type === "rect") {
+        const { x, y, width: w, height: h } = item;
+        return [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }].map(map);
+      }
+      if (item.type === "circle" || item.type === "ellipse") {
+        const center = map({ x: item.cx, y: item.cy });
+        const a = map(this.getPointAtObject(item, 0, item.id));
+        const b = map(this.getPointAtObject(item, 0.25, item.id));
+        const u = { x: a.x - center.x, y: a.y - center.y };
+        const v = { x: b.x - center.x, y: b.y - center.y };
+        const xAngle = Math.atan2(v.x, u.x), yAngle = Math.atan2(v.y, u.y);
+        return [xAngle, xAngle + Math.PI, yAngle, yAngle + Math.PI].map(angle => ({
+          x: center.x + u.x * Math.cos(angle) + v.x * Math.sin(angle),
+          y: center.y + u.y * Math.cos(angle) + v.y * Math.sin(angle),
+        }));
+      }
+      if (Array.isArray(item.segments) && item.segments.length) {
+        return item.segments.flatMap((segment: any) => segmentEnvelopePoints(segment, map));
+      }
+      if (["arc", "quadratic", "cubic"].includes(item.type)) {
+        return segmentEnvelopePoints(item, map);
+      }
+      return this.sampleObjectBoundaryPoints(item, item.id, 96).map(map);
+    };
+    const outer = (p: Point) => ancestors.length ? applyTransformPipeline(p, ancestors) : p;
+    return this.bboxFromPoints(points(obj, outer, new Set()));
   }
 
   private getBoundingBoxForObject(obj: any, label: string): { x: number; y: number; width: number; height: number } {
@@ -1446,7 +1675,7 @@ export class Evaluator {
 
   private getTAtLengthFromObject(obj: any, targetLen: number, label: string): number {
     const totalLen = this.getLengthFromObject(obj, label);
-    if (totalLen === 0) {
+    if (!Number.isFinite(totalLen) || totalLen <= 0) {
       throwEvaluatorError(`PATH_LENGTH_UNAVAILABLE: Path length is zero or unavailable for object "${label}"`);
     }
     if (!Number.isFinite(targetLen) || targetLen < 0 || targetLen > totalLen) {
@@ -1457,7 +1686,7 @@ export class Evaluator {
 
     let low = 0;
     let high = 1;
-    for (let iter = 0; iter < 16; iter++) {
+    for (let iter = 0; iter < 48; iter++) {
       const mid = (low + high) / 2;
       const subLen = this.getSubLengthFromObject(obj, mid, label);
       if (subLen < targetLen) {
@@ -1472,13 +1701,35 @@ export class Evaluator {
   private getSubLengthFromObject(obj: any, t: number, label: string): number {
     if (t <= 0) return 0;
     if (t >= 1) return this.getLengthFromObject(obj, label);
+    if (this.isGeometryOperationObject(obj)) {
+      const target = this.getGeometryOperationTarget(obj, label);
+      const scale = this.operationSimilarityScale(obj, target);
+      return scale === null ? this.transformedLength(obj, t, label)
+        : scale * (obj.type === "reverse"
+          ? this.getLengthFromObject(target, target.id) - this.getSubLengthFromObject(target, 1 - t, target.id)
+          : this.getSubLengthFromObject(target, t, target.id));
+    }
 
+    if ((obj.type === "path" || obj.type === "polygon" || obj.type === "boolean") && obj.segments?.length) {
+      const lengths = obj.segments.map((s: any) => this.getLengthFromObject(s, label));
+      let remaining = lengths.reduce((a: number, b: number) => a + b, 0) * t, total = 0;
+      for (let i = 0; i < lengths.length; i++) {
+        if (remaining <= lengths[i]) {
+          return total + (lengths[i] ? this.getSubLengthFromObject(obj.segments[i], remaining / lengths[i], label) : 0);
+        }
+        total += lengths[i];
+        remaining -= lengths[i];
+      }
+      return total;
+    }
+    if (["rect", "path", "polygon", "boolean"].includes(obj.type)) return t * this.getLengthFromObject(obj, label);
+    if (obj.type === "ellipse") return ellipseArcLength(obj.rx, obj.ry, t);
     if (obj.type === "line" || obj.type === "arc" || obj.type === "circle") {
       return t * this.getLengthFromObject(obj, label);
     }
 
     if (obj.type === "quadratic") {
-      return this.approximateSubQuadraticLength(
+      return quadraticLength(
         { x: obj.x1, y: obj.y1 },
         { x: obj.cpx, y: obj.cpy },
         { x: obj.x2, y: obj.y2 },
@@ -1487,7 +1738,7 @@ export class Evaluator {
     }
 
     if (obj.type === "cubic") {
-      return this.approximateSubCubicLength(
+      return cubicLength(
         { x: obj.x1, y: obj.y1 },
         { x: obj.cp1x, y: obj.cp1y },
         { x: obj.cp2x, y: obj.cp2y },
@@ -1508,60 +1759,42 @@ export class Evaluator {
     return total;
   }
 
-  private approximateSubQuadraticLength(
-    p0: { x: number; y: number },
-    cp: { x: number; y: number },
-    p1: { x: number; y: number },
-    t: number,
-    steps = 24
-  ): number {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-      const currT = (i / steps) * t;
-      const mt = 1 - currT;
-      const next = {
-        x: mt * mt * p0.x + 2 * mt * currT * cp.x + currT * currT * p1.x,
-        y: mt * mt * p0.y + 2 * mt * currT * cp.y + currT * currT * p1.y,
-      };
-      total += Math.hypot(next.x - prev.x, next.y - prev.y);
-      prev = next;
+  private closestPointOnCurve(ref: { x: number; y: number }, point: (t: number) => { x: number; y: number }) {
+    const distance = (t: number) => {
+      const p = point(t);
+      return (p.x - ref.x) ** 2 + (p.y - ref.y) ** 2;
+    };
+    const steps = 128, samples = Array.from({ length: steps + 1 }, (_, i) => distance(i / steps));
+    let best = samples[0], bestT = 0;
+    const consider = (t: number) => {
+      const d = distance(t);
+      if (d < best) { best = d; bestT = t; }
+    };
+    consider(1);
+    for (let i = 1; i < steps; i++) {
+      if (samples[i] > samples[i - 1] || samples[i] > samples[i + 1]) continue;
+      let a = (i - 1) / steps, b = (i + 1) / steps;
+      for (let j = 0; j < 52; j++) {
+        const l = a + (b - a) / 3, r = b - (b - a) / 3;
+        if (distance(l) <= distance(r)) b = r; else a = l;
+      }
+      consider((a + b) / 2);
+      consider(i / steps);
     }
-    return total;
-  }
-
-  private approximateSubCubicLength(
-    p0: { x: number; y: number },
-    cp1: { x: number; y: number },
-    cp2: { x: number; y: number },
-    p1: { x: number; y: number },
-    t: number,
-    steps = 32
-  ): number {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-      const currT = (i / steps) * t;
-      const mt = 1 - currT;
-      const next = {
-        x:
-          mt * mt * mt * p0.x +
-          3 * mt * mt * currT * cp1.x +
-          3 * mt * currT * currT * cp2.x +
-          currT * currT * currT * p1.x,
-        y:
-          mt * mt * mt * p0.y +
-          3 * mt * mt * currT * cp1.y +
-          3 * mt * currT * currT * cp2.y +
-          currT * currT * currT * p1.y,
-      };
-      total += Math.hypot(next.x - prev.x, next.y - prev.y);
-      prev = next;
-    }
-    return total;
+    return point(bestT);
   }
 
   private getClosestPoint(ref: { x: number; y: number }, obj: any, label: string): { x: number; y: number } {
+    if (this.isGeometryOperationObject(obj) || obj.type === "ellipse" ||
+        obj.type === "quadratic" || obj.type === "cubic") {
+      return this.closestPointOnCurve(ref, t => this.getPointAtObject(obj, t, label));
+    }
+    if (obj.type === "rect") {
+      const { x, y, width: w, height: h } = obj;
+      return this.closestPointOnPointPath(ref, [
+        { x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h },
+      ], true);
+    }
     if (obj.type === "point") {
       return { x: obj.x, y: obj.y };
     }
@@ -1571,7 +1804,8 @@ export class Evaluator {
     if (obj.type === "circle") {
       const dx = ref.x - obj.cx;
       const dy = ref.y - obj.cy;
-      const len = Math.hypot(dx, dy) || 1;
+      const len = Math.hypot(dx, dy);
+      if (len === 0) return { x: obj.cx + obj.radius, y: obj.cy };
       return {
         x: obj.cx + (dx / len) * obj.radius,
         y: obj.cy + (dy / len) * obj.radius,
@@ -1624,7 +1858,7 @@ export class Evaluator {
         return this.closestPointOnPointPath(ref, obj.points, obj.closed === true);
       }
     }
-    if (obj.type === "polygon") {
+    if (obj.type === "polygon" || obj.type === "boolean") {
       if (Array.isArray(obj.segments) && obj.segments.length > 0) {
         const points = obj.segments.map((segment: any) => this.closestPointOnSegmentLike(ref, segment));
         return this.pickNearestPoint(ref, points);
@@ -1653,7 +1887,7 @@ export class Evaluator {
     const dy = by - ay;
     const len2 = dx * dx + dy * dy;
     if (len2 === 0) {
-      return { x: ax, y: ay };
+      throwEvaluatorError("project() requires a nonzero-length line", "INVALID_EXPRESSION");
     }
     const t = ((point.x - ax) * dx + (point.y - ay) * dy) / len2;
     return { x: ax + t * dx, y: ay + t * dy };
@@ -1929,27 +2163,8 @@ export class Evaluator {
     return Math.abs(area) / 2;
   }
 
-  private areaFromSegments(segments: any[]): number {
-    const points = this.sampleSegmentsAsPolyline(segments);
-    return this.polygonArea(points);
-  }
-
   private areaFromClosedSegments(segments: any[]): number {
-    let total = 0;
-    let loop: any[] = [];
-    for (const segment of segments) {
-      if (loop.length > 0) {
-        const previous = loop[loop.length - 1];
-        const gap = Math.hypot(segment.x1 - previous.x2, segment.y1 - previous.y2);
-        if (gap > 1e-3) {
-          total += this.areaFromSegments(loop);
-          loop = [];
-        }
-      }
-      loop.push(segment);
-    }
-    if (loop.length > 0) total += this.areaFromSegments(loop);
-    return total;
+    return closedSegmentsArea(segments);
   }
 
   private subtractHoleArea(baseArea: number, obj: any): number {
@@ -2084,57 +2299,6 @@ export class Evaluator {
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   }
 
-  private approximateQuadraticLength(
-    p0: { x: number; y: number },
-    cp: { x: number; y: number },
-    p1: { x: number; y: number },
-    steps = 24
-  ): number {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      const mt = 1 - t;
-      const next = {
-        x: mt * mt * p0.x + 2 * mt * t * cp.x + t * t * p1.x,
-        y: mt * mt * p0.y + 2 * mt * t * cp.y + t * t * p1.y,
-      };
-      total += Math.hypot(next.x - prev.x, next.y - prev.y);
-      prev = next;
-    }
-    return total;
-  }
-
-  private approximateCubicLength(
-    p0: { x: number; y: number },
-    cp1: { x: number; y: number },
-    cp2: { x: number; y: number },
-    p1: { x: number; y: number },
-    steps = 32
-  ): number {
-    let total = 0;
-    let prev = p0;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      const mt = 1 - t;
-      const next = {
-        x:
-          mt * mt * mt * p0.x +
-          3 * mt * mt * t * cp1.x +
-          3 * mt * t * t * cp2.x +
-          t * t * t * p1.x,
-        y:
-          mt * mt * mt * p0.y +
-          3 * mt * mt * t * cp1.y +
-          3 * mt * t * t * cp2.y +
-          t * t * t * p1.y,
-      };
-      total += Math.hypot(next.x - prev.x, next.y - prev.y);
-      prev = next;
-    }
-    return total;
-  }
-
   private transformPointForObject(
     point: { x: number; y: number },
     objectId: string,
@@ -2156,7 +2320,7 @@ export class Evaluator {
     while (currentId && this.context.objects) {
       const current = this.context.objects[currentId] as any;
       if (current?.transform?.length) {
-        pipeline.push(...current.transform);
+        pipeline.unshift(...current.transform);
       }
       currentId = this.context.parentMap?.get(currentId);
     }
@@ -2165,7 +2329,7 @@ export class Evaluator {
 
   private applyInverseTransformPipeline(point: { x: number; y: number }, transform: any[]): { x: number; y: number } {
     let { x, y } = point;
-    for (let i = transform.length - 1; i >= 0; i--) {
+    for (let i = 0; i < transform.length; i++) {
       const op = transform[i];
       if (op.type === "translate") {
         x -= op.x;
@@ -2179,6 +2343,7 @@ export class Evaluator {
         x = op.origin.x + dx * cos - dy * sin;
         y = op.origin.y + dx * sin + dy * cos;
       } else if (op.type === "scale") {
+        if (op.factor[0] === 0 || op.factor[1] === 0) throwEvaluatorError("Cannot invert a zero scale", "INVALID_EXPRESSION");
         x = op.origin.x + (x - op.origin.x) / op.factor[0];
         y = op.origin.y + (y - op.origin.y) / op.factor[1];
       } else if (op.type === "mirror") {

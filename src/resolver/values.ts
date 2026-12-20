@@ -1,7 +1,8 @@
 import type { RelGeoDocument } from "../types";
+import { createCollectionFunction } from "./eval-context";
 import type { EvalContext } from "../evaluator";
 import { normalizeUnit } from "../units";
-import { evaluateExpression } from "../evaluator";
+import { evaluateExpression, evaluateExpressionTyped } from "../evaluator";
 import { sortNodes } from "../graph";
 import { getExpressionDependencies } from "./expression-deps";
 import type { ResolveOptions } from "./types";
@@ -102,7 +103,8 @@ export function resolveParameters(
  */
 export function resolveValues(
     doc: RelGeoDocument,
-    options: ResolveOptions = {}
+    options: ResolveOptions = {},
+    scalarTypes: Record<string, string> = {}
 ): Record<string, any> {
     const targetUnit = options.targetUnit || doc.scene?.unit || "px";
     const scalars = resolveParameters(doc, options);
@@ -133,9 +135,13 @@ export function resolveValues(
         const makeScalarEvalCtx = (): import("../evaluator").EvalContext => ({
             scalars,
             targetUnit,
+            callFunction: createCollectionFunction({ objects: {} }),
             get: (name: string) => {
                 if (scalars[name] !== undefined) {
                     const v = scalars[name];
+                    const type = scalarTypes[name];
+                    if (type && ["number", "length", "point", "vector", "object", "array", "collection", "frame2d", "bbox2d", "boolean", "string"].includes(type)) return { type: type as import("../evaluator").TypedValue["type"], value: v };
+                    if ((scalarTypes[name] === "length" || (doc.parameters?.[name] as any)?.type === "length") && typeof v === "number") return { type: "length", value: v };
                     if (v && typeof v === "object" && "x" in v && "y" in v) return { type: "point", value: v };
                     if (Array.isArray(v)) return { type: "array", value: v };
                     if (v && typeof v === "object") return { type: "object", value: v };
@@ -184,7 +190,9 @@ export function resolveValues(
                 ? (def as any).value
                 : def;
             try {
-                scalars[id] = evaluateExpression(expr, makeScalarEvalCtx());
+                const result = evaluateExpressionTyped(expr, makeScalarEvalCtx());
+                scalars[id] = result.value;
+                scalarTypes[id] = result.type;
             } catch (_e) {
                 // Silently skip derived that need objects context — they will be resolved
                 // in the unified toposort loop after objects are resolved.
@@ -221,13 +229,16 @@ export function evaluateSingleDerived(
     id: string,
     def: unknown,
     evalCtx: EvalContext,
+    scalarTypes?: Record<string, string>,
 ): any {
     const expr = def && typeof def === "object" && !Array.isArray(def) && "value" in (def as any)
         ? (def as any).value
         : def;
 
     try {
-        return evaluateExpression(expr, evalCtx);
+        const result = evaluateExpressionTyped(expr, evalCtx);
+        if (scalarTypes) scalarTypes[id] = result.type;
+        return result.value;
     } catch (e) {
         wrapError(e, id, `derived.${id}`);
     }

@@ -68,7 +68,8 @@ function resolveGeometryInternal(
     doc = prepared.doc;
     const docObjects = doc.objects || {};
     const targetUnit = options.targetUnit || doc.scene?.unit || "px";
-    const scalars = resolveValues(doc, options);
+    const scalarTypes: Record<string, string> = {};
+    const scalars = resolveValues(doc, options, scalarTypes);
     const objects: Record<string, any> = {};
 
     // Build parent map for coordinate space rules
@@ -89,6 +90,7 @@ function resolveGeometryInternal(
         mode,
         textMetrics: options.textMetrics || defaultTextMetricsProvider,
         doc,
+        scalarTypes,
     };
 
     // 2. Resolve Objects + Derived in unified topological order
@@ -120,7 +122,7 @@ function resolveGeometryInternal(
                 // derived node — evaluate with full context (including already-resolved objects)
                 const fullCtx: ResolveContext = { ...ctx, objects: resolvedMap };
                 const evalCtx = createEvalContext(fullCtx);
-                const result = evaluateSingleDerived(node.id, doc.derived![node.id], evalCtx);
+                const result = evaluateSingleDerived(node.id, doc.derived![node.id], evalCtx, scalarTypes);
                 scalars[node.id] = result;
             }
         }
