@@ -10,6 +10,64 @@ import { serializeResolvedScene } from '../projection';
 const example = readFileSync(fileURLToPath(new URL('../../../fixtures/component-target-effects/clamp.yaml', import.meta.url)), 'utf8');
 
 describe('component target effects', () => {
+  it('uses effective global parameters for target bindings across profiles and overrides', () => {
+    const doc = `version: 0.5
+scene: { unit: mm }
+parameters:
+  selected: { type: objectRef, default: plateA }
+profiles:
+  alternate: { selected: plateB }
+components:
+  cutter:
+    parameters:
+      host: { type: objectRef }
+    objects:
+      hole: { type: circle, center: [10mm, 10mm], radius: 2mm, meta: { visible: false } }
+    effects:
+      cut: { operation: subtract, target: host, tools: [hole] }
+objects:
+  plateA: { type: rect, size: [20mm, 20mm] }
+  plateB: { type: rect, size: [20mm, 20mm] }
+  cutter1: { type: component, use: cutter, params: { host: selected } }
+`;
+    const cases = [
+      [{}, 'plateA'],
+      [{ profile: 'alternate' }, 'plateB'],
+      [{ overrides: { selected: 'plateB' } }, 'plateB'],
+      [{ profile: 'alternate', overrides: { selected: 'plateA' } }, 'plateA'],
+    ] as const;
+    const nested = doc
+      .replace('objects:\n  plateA:', `  wrapper:
+    parameters: { host: { type: objectRef } }
+    objects:
+      inner: { type: component, use: cutter, params: { host: host } }
+objects:
+  plateA:`)
+      .replace('use: cutter, params: { host: selected }', 'use: wrapper, params: { host: selected }');
+    for (const source of [doc, nested]) {
+      for (const [options, target] of cases) {
+        const scene = compileRelGeo(source, options);
+        const other = target === 'plateA' ? 'plateB' : 'plateA';
+        expect(scene.objects[target].type).toBe('boolean');
+        expect((scene.objects[target] as any).holes).toHaveLength(1);
+        expect(scene.objects[other].type).toBe('rect');
+      }
+    }
+    const arraySource = doc
+      .replace('selected: { type: objectRef, default: plateA }', 'selected: { type: array, default: [plateA] }')
+      .replace('alternate: { selected: plateB }', 'alternate: { selected: [plateA, plateB] }')
+      .replace('host: { type: objectRef }', 'host: { type: array }');
+    const arrayProfile = compileRelGeo(arraySource, { profile: 'alternate' });
+    expect((arrayProfile.objects.plateA as any).holes).toHaveLength(1);
+    expect((arrayProfile.objects.plateB as any).holes).toHaveLength(1);
+    const arrayOverride = compileRelGeo(arraySource, {
+      profile: 'alternate', overrides: { selected: ['plateB'] },
+    });
+    expect(arrayOverride.objects.plateA.type).toBe('rect');
+    expect((arrayOverride.objects.plateB as any).holes).toHaveLength(1);
+    expect(() => compileRelGeo(doc, { overrides: { selected: 'missing' } })).toThrow();
+  });
+
   it('cuts the target, preserves source anchors and leaves component presentation intact', () => {
     const scene = compileRelGeo(example);
     expect(scene.objects.plate.type).toBe('boolean');

@@ -3,7 +3,7 @@ import { defaultTextMetricsProvider } from "../types";
 import { normalizeUnit, convertFromPx, convertToPx } from "../units";
 import { sortObjects, sortUnified } from "../graph";
 import { ResolveError, type ResolveOptions, type ResolveContext } from "./types";
-import { resolveValues, evaluateSingleDerived } from "./values";
+import { resolveParameters, resolveValues, evaluateSingleDerived } from "./values";
 import { resolveObject } from "./objects";
 import { processConstraints } from "./constraints";
 import {
@@ -62,7 +62,9 @@ function resolveGeometryInternal(
         new Validator(doc, mode).validate();
     }
 
-    const prepared = prepareTargetEffects(doc);
+    // Target identities determine the dependency graph, so use the same
+    // effective parameters as the resolver before lowering effect nodes.
+    const prepared = prepareTargetEffects(doc, undefined, resolveParameters(doc, options));
     doc = prepared.doc;
     const docObjects = doc.objects || {};
     const targetUnit = options.targetUnit || doc.scene?.unit || "px";
