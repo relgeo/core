@@ -168,6 +168,7 @@ export function resolveComponent(
     const nestedCtx: ResolveContext = {
         ...ctx,
         scalars: { ...ctx.scalars, ...localScalars },
+        scalarTypes: { ...ctx.scalarTypes, ...Object.fromEntries(Object.entries(compDef.parameters ?? {}).map(([name, def]: [string, any]) => [name, def?.type ?? "unknown"])) },
         objects: { ...ctx.objects },
     };
 
@@ -215,7 +216,7 @@ export function resolveComponent(
             } else {
                 // Derived node
                 const evalCtx = createEvalContext(nestedCtx);
-                const result = evaluateSingleDerived(node.id, innerDerived![node.id], evalCtx);
+                const result = evaluateSingleDerived(node.id, innerDerived![node.id], evalCtx, nestedCtx.scalarTypes);
                 nestedCtx.scalars[node.id] = result;
             }
         }

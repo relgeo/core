@@ -39,6 +39,9 @@ export const KNOWN_FUNCTIONS = new Set([
   "concat",
   "format",
   "charAt",
+  "count",
+  "first",
+  "last",
 ]);
 
 export const RESERVED_KEYWORDS = new Set([

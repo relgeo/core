@@ -19,6 +19,7 @@ export interface ResolveContext {
     mode?: RelGeoMode;
     textMetrics: TextMetricsProvider;
     doc?: any;
+    scalarTypes?: Record<string, string>;
 }
 
 export class ResolveError extends Error implements RelGeoError {

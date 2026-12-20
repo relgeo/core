@@ -1030,9 +1030,17 @@ export function sortUnified(
         .filter(ref => derivedIds.has(ref) && ref !== id)
         .map(DRV);
       // Derived's deps on objects
-      const objDeps = getExpressionIdentifiers(expr)
-        .filter(ref => objectIds.has(ref))
-        .map(OBJ);
+      const objectDeps = new Set(getExpressionIdentifiers(expr).filter(ref => objectIds.has(ref)));
+      for (const ref of [...objectDeps]) {
+        const seen = new Set<string>([ref]);
+        let parent = parentMap.get(ref);
+        while (parent && !seen.has(parent)) {
+          seen.add(parent);
+          objectDeps.add(parent);
+          parent = parentMap.get(parent);
+        }
+      }
+      const objDeps = [...objectDeps].map(OBJ);
       return [...drvDeps, ...objDeps];
     }
   };
