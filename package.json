@@ -1,6 +1,6 @@
 {
   "name": "@relgeo/core",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Relation-first parametric geometry engine",
   "homepage": "https://relgeo.github.io/",
   "repository": {
@@ -46,11 +46,11 @@
   "packageManager": "pnpm@10.33.3",
   "dependencies": {
     "js-yaml": "^4.1.1",
-    "@relgeo/geometry": "^0.5.3"
+    "@relgeo/geometry": "^0.5.4"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
-    "@relgeo/renderer-svg": "^0.5.0",
+    "@relgeo/renderer-svg": "^0.5.5",
     "tsup": "^8.5.1",
     "typescript": "~6.0.3",
     "vitest": "^4.1.5"
