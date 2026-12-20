@@ -313,6 +313,7 @@ export function getNestedAnchorValue(obj: any, parts: string[], ctx?: ResolveCon
 
 function getRawAnchorValue(obj: any, anchor: string, ctx?: ResolveContext): any {
     if (!obj) return undefined;
+    if (obj.effectAnchors && anchor in obj.effectAnchors) return obj.effectAnchors[anchor];
 
     // Handle nested property access for point-like objects
     if (isPointLike(obj)) {

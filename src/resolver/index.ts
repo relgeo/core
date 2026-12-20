@@ -13,6 +13,7 @@ import { Validator } from "../validator";
 import { parseRelGeo } from "../parser";
 import { evaluateExpression } from "../evaluator";
 import { createEvalContext } from "./eval-context";
+import { prepareTargetEffects } from "./target-effects";
 import { hasStructuredDiagnostic, normalizeResolveError } from "../errors";
 
 export type { ResolveOptions, ResolveContext } from "./types";
@@ -55,13 +56,15 @@ function resolveGeometryInternal(
     options: ResolveOptions = {}
 ): ResolvedScene {
     const mode: RelGeoMode = options.mode || "validate";
-    const docObjects = doc.objects || {};
     
     // 1. Mandatory Validation for non-editor modes
     if (mode === "compile" || mode === "validate") {
         new Validator(doc, mode).validate();
     }
 
+    const prepared = prepareTargetEffects(doc);
+    doc = prepared.doc;
+    const docObjects = doc.objects || {};
     const targetUnit = options.targetUnit || doc.scene?.unit || "px";
     const scalars = resolveValues(doc, options);
     const objects: Record<string, any> = {};
@@ -143,13 +146,13 @@ function resolveGeometryInternal(
 
     // 3. Build final objects in Declaration Order (for Z-order consistency)
     for (const id in docObjects) {
-        if (resolvedMap[id]) {
+        if (resolvedMap[id] && !prepared.hidden.has(id)) {
             objects[id] = resolvedMap[id];
         }
     }
     // Also include any generated repeat/divide child elements
     for (const id in resolvedMap) {
-        if (!objects[id]) {
+        if (!objects[id] && ![...prepared.hidden].some(hidden => id === hidden || id.startsWith(hidden + "[") || id.startsWith(hidden + "."))) {
             objects[id] = resolvedMap[id];
         }
     }

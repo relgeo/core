@@ -10,6 +10,7 @@ import { applyObjectPlacementAndTransform } from "./utils";
 import { resolveStructuredInherit } from "../inherit";
 import { sortNodes } from "../../graph";
 import { normalizeErrorCode, stripErrorCodePrefix } from "../../errors";
+import { componentHasTargetEffects, prepareTargetEffects } from "../target-effects";
 
 function componentParameterExpression(value: unknown): unknown {
     if (value && typeof value === "object" && !Array.isArray(value) && "default" in (value as any)) {
@@ -26,6 +27,7 @@ function evaluateComponentParameter(
     path?: string,
 ): unknown {
     if (typeof value !== "string") return value;
+    if (parameterType === "objectRef") return evalCtx.scalars[value] ?? value;
     if (parameterType === "string" || parameterType === "enum") return value;
     try {
         return evaluateExpression(value, evalCtx);
@@ -70,6 +72,11 @@ export function resolveComponent(
     // `width: base * 2` must see `base` from the same component rather than
     // accidentally resolving against document globals.
     const parameterIds = Object.keys(compDef.parameters || {});
+    const parameterDependencies = (name: string, value: unknown) => {
+        const def = compDef.parameters?.[name] as any;
+        if (def?.type === "objectRef" || Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === name)) return [];
+        return getComponentParameterDependencies(value, new Set(parameterIds));
+    };
     const effectiveValues = new Map<string, unknown>();
     let parameterOrder: string[] = [];
     if (compDef.parameters) {
@@ -84,15 +91,15 @@ export function resolveComponent(
 
         parameterOrder = sortNodes(parameterIds, (pName) => {
             const value = effectiveValues.get(pName);
-            return getComponentParameterDependencies(value, new Set(parameterIds));
+            return parameterDependencies(pName, value);
         });
 
         for (const pName of parameterOrder) {
             const value = effectiveValues.get(pName);
             const definition = compDef.parameters[pName];
-            const parameterType = definition && typeof definition === "object" && !Array.isArray(definition)
-                ? (definition as any).type
-                : undefined;
+            const parameterType = Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === pName)
+                ? "objectRef" : definition && typeof definition === "object" && !Array.isArray(definition)
+                ? (definition as any).type : undefined;
             const parameterEvalCtx = createEvalContext({
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
@@ -109,9 +116,9 @@ export function resolveComponent(
 
         for (const [pName, pVal] of Object.entries(inheritedParams)) {
             const definition = compDef.parameters?.[pName];
-            const parameterType = definition && typeof definition === "object" && !Array.isArray(definition)
-                ? (definition as any).type
-                : undefined;
+            const parameterType = Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === pName)
+                ? "objectRef" : definition && typeof definition === "object" && !Array.isArray(definition)
+                ? (definition as any).type : undefined;
             const inheritedEvalCtx = createEvalContext({
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
@@ -124,9 +131,9 @@ export function resolveComponent(
         for (const [pName, pVal] of Object.entries(obj.params)) {
             if (pName === "inherit") continue;
             const definition = compDef.parameters?.[pName];
-            const parameterType = definition && typeof definition === "object" && !Array.isArray(definition)
-                ? (definition as any).type
-                : undefined;
+            const parameterType = Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === pName)
+                ? "objectRef" : definition && typeof definition === "object" && !Array.isArray(definition)
+                ? (definition as any).type : undefined;
             const localParamEvalCtx = createEvalContext({
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
@@ -141,14 +148,14 @@ export function resolveComponent(
         // same topological order used for defaults so YAML/object declaration
         // order cannot change the component result.
         parameterOrder = sortNodes(parameterIds, (pName) => {
-            return getComponentParameterDependencies(effectiveValues.get(pName), new Set(parameterIds));
+            return parameterDependencies(pName, effectiveValues.get(pName));
         });
         for (const pName of parameterOrder) {
             const value = effectiveValues.get(pName);
             const definition = compDef.parameters?.[pName];
-            const parameterType = definition && typeof definition === "object" && !Array.isArray(definition)
-                ? (definition as any).type
-                : undefined;
+            const parameterType = Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === pName)
+                ? "objectRef" : definition && typeof definition === "object" && !Array.isArray(definition)
+                ? (definition as any).type : undefined;
             const orderedEvalCtx = createEvalContext({
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
@@ -164,18 +171,37 @@ export function resolveComponent(
         objects: { ...ctx.objects },
     };
 
-    const hasDerived = !!(compDef.derived && Object.keys(compDef.derived).length > 0);
+    const prepared = prepareTargetEffects({
+        version: ctx.doc.version,
+        scene: ctx.doc.scene,
+        objects: compDef.objects,
+        derived: compDef.derived,
+        components: ctx.doc.components,
+        parameters: Object.fromEntries(Object.entries(localScalars).map(([key, value]) => [key, { default: value }])) as any,
+    }, ctx.objects);
+    const innerObjects = prepared.doc.objects ?? {};
+    const innerDerived = prepared.doc.derived;
+    const isHidden = (name: string) => [...prepared.hidden].some(hidden =>
+        name === hidden || name.startsWith(hidden + "[") || name.startsWith(hidden + "."));
+    const publish = (innerId: string, resolved: any) => {
+        const prefixedId = `${id}.${innerId}`;
+        nestedCtx.objects[innerId] = resolved;
+        if (isHidden(innerId)) return;
+        localResolvedInnerObjects[innerId] = resolved;
+        ctx.objects[prefixedId] = resolved;
+        for (const [key, value] of Object.entries(nestedCtx.objects)) {
+            if (key.startsWith(prefixedId + ".") && !isHidden(key.slice(id.length + 1))) ctx.objects[key] = value;
+        }
+    };
+    const hasDerived = !!(innerDerived && Object.keys(innerDerived).length > 0);
 
     // 3 & 4. Topologically sort and resolve inner objects (and derived)
     if (hasDerived) {
-        const unifiedOrder = sortUnified(compDef.objects || {}, compDef.derived || {}, {
-            ...ctx.doc,
-            components: ctx.doc.components,
-        });
+        const unifiedOrder = sortUnified(innerObjects || {}, innerDerived || {}, prepared.doc);
 
         for (const node of unifiedOrder) {
             if (node.kind === "object") {
-                const innerObj = compDef.objects[node.id];
+                const innerObj = innerObjects[node.id];
                 const prefixedId = `${id}.${node.id}`;
                 
                 const resolvedInner = resolveObject(prefixedId, innerObj, {
@@ -184,25 +210,20 @@ export function resolveComponent(
                 });
 
                 if (resolvedInner !== undefined) {
-                    localResolvedInnerObjects[node.id] = resolvedInner;
-                    nestedCtx.objects[node.id] = resolvedInner;
-                    ctx.objects[prefixedId] = resolvedInner;
+                    publish(node.id, resolvedInner);
                 }
             } else {
                 // Derived node
                 const evalCtx = createEvalContext(nestedCtx);
-                const result = evaluateSingleDerived(node.id, compDef.derived![node.id], evalCtx);
+                const result = evaluateSingleDerived(node.id, innerDerived![node.id], evalCtx);
                 nestedCtx.scalars[node.id] = result;
             }
         }
     } else {
-        const innerSortedIds = sortObjects(compDef.objects || {}, {
-            ...ctx.doc,
-            components: ctx.doc.components,
-        });
+        const innerSortedIds = sortObjects(innerObjects || {}, prepared.doc);
 
         for (const innerId of innerSortedIds) {
-            const innerObj = compDef.objects[innerId];
+            const innerObj = innerObjects[innerId];
             const prefixedId = `${id}.${innerId}`;
             
             const resolvedInner = resolveObject(prefixedId, innerObj, {
@@ -211,9 +232,7 @@ export function resolveComponent(
             });
 
             if (resolvedInner !== undefined) {
-                localResolvedInnerObjects[innerId] = resolvedInner;
-                nestedCtx.objects[innerId] = resolvedInner;
-                ctx.objects[prefixedId] = resolvedInner;
+                publish(innerId, resolvedInner);
             }
         }
     }
@@ -222,14 +241,19 @@ export function resolveComponent(
     const resolvedAnchors: Record<string, any> = {};
     const hasExports = compDef.exports && Object.keys(compDef.exports).length > 0;
     if (compDef.exports) {
-        for (const [expName, expExpr] of Object.entries(compDef.exports)) {
+        for (const [expName, expExpr] of Object.entries(prepared.rewrite(compDef.exports))) {
             const expVal = evaluateExpression(expExpr as string, createEvalContext(nestedCtx));
             resolvedAnchors[expName] = expVal;
         }
     }
 
     // 5.5 Apply Placement and Transform to the Component
-    const bbox = calculateBoundingBox(localResolvedInnerObjects);
+    const bboxObjects = componentHasTargetEffects(ctx.doc, compName)
+        ? Object.fromEntries(Object.entries(ctx.objects).filter(([key]) => key.startsWith(id + ".")))
+        : undefined;
+    const bbox = bboxObjects
+        ? calculateBoundingBox(bboxObjects, undefined, { includeInvisible: true })
+        : calculateBoundingBox(localResolvedInnerObjects);
     const { resolvedTransform, dx, dy } = applyObjectPlacementAndTransform(obj, bbox, ctx, resolvedAnchors);
     const finalTransform = resolvedTransform || [];
     if (dx !== 0 || dy !== 0) {

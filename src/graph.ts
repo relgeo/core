@@ -480,7 +480,13 @@ export function getObjectDependencies(
     }
   };
 
-  switch (obj.type) {
+  if ((obj as any).type === "__effectTool") {
+    addRef((obj as any).component);
+  } else if ((obj as any).type === "__effectResult") {
+    addRef((obj as any).source);
+    addRef((obj as any).union);
+    addRef((obj as any).subtract);
+  } else switch (obj.type) {
     case "point":
       addPointDependencies(obj, addRef);
       break;
