@@ -28,7 +28,11 @@ function fail(message: string, path: string): never {
 }
 
 /** Split source geometry from the public result in the graph before sorting it. */
-export function prepareTargetEffects(doc: RelGeoDocument, externalObjects?: Record<string, ResolvedObject>): {
+export function prepareTargetEffects(
+  doc: RelGeoDocument,
+  externalObjects?: Record<string, ResolvedObject>,
+  parameterValues?: Record<string, unknown>,
+): {
   doc: RelGeoDocument; hidden: Set<string>; rewrite: (value: any) => any;
 } {
   const original = doc.objects || {};
@@ -49,6 +53,9 @@ export function prepareTargetEffects(doc: RelGeoDocument, externalObjects?: Reco
   };
   const parameterValue = (value: any): any => {
     if (typeof value !== "string") return value;
+    if (parameterValues && Object.prototype.hasOwnProperty.call(parameterValues, value)) {
+      return parameterValues[value];
+    }
     const p = doc.parameters?.[value] as any;
     return p && typeof p === "object" && "default" in p ? p.default : value;
   };

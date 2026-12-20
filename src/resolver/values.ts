@@ -49,12 +49,8 @@ function applyOverridesAndNormalize(
     return normalizeUnit(val, targetUnit);
 }
 
-/**
- * Resolve parameters, constants, and scalar-only derived values.
- * Derived expressions that reference objects will be evaluated later
- * in the unified toposort loop in resolver/index.ts (with full context).
- */
-export function resolveValues(
+/** Resolve the effective document parameters before constructing object dependencies. */
+export function resolveParameters(
     doc: RelGeoDocument,
     options: ResolveOptions = {}
 ): Record<string, any> {
@@ -95,6 +91,21 @@ export function resolveValues(
             }
         }
     }
+
+    return scalars;
+}
+
+/**
+ * Resolve parameters, constants, and scalar-only derived values.
+ * Derived expressions that reference objects will be evaluated later
+ * in the unified toposort loop in resolver/index.ts (with full context).
+ */
+export function resolveValues(
+    doc: RelGeoDocument,
+    options: ResolveOptions = {}
+): Record<string, any> {
+    const targetUnit = options.targetUnit || doc.scene?.unit || "px";
+    const scalars = resolveParameters(doc, options);
 
     // 2. Resolve Constants
     if (doc.constants) {
