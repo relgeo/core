@@ -205,6 +205,7 @@ export class Validator {
     private doc: RelGeoDocument,
     private mode: RelGeoMode = "validate",
     private validateComponentDefinitions = true,
+    private effectTargetParameters = new Set<string>(),
   ) {
     this.doc.objects = this.doc.objects || {};
     this.objectIds = new Set(Object.keys(doc.objects || {}));
@@ -246,6 +247,27 @@ export class Validator {
 
     if (this.validateComponentDefinitions && this.doc.components) {
       for (const [compId, compDef] of Object.entries(this.doc.components)) {
+        const targetParameters = new Set<string>();
+        if (compDef.effects !== undefined) {
+          if (!compDef.effects || typeof compDef.effects !== "object" || Array.isArray(compDef.effects)) {
+            throw new ValidationError("Component effects must be an object", `components.${compId}.effects`, "TYPE_MISMATCH");
+          }
+          for (const [name, effect] of Object.entries(compDef.effects)) {
+            const path = `components.${compId}.effects.${name}`;
+            if (!effect || !["union", "subtract"].includes(effect.operation)) {
+              throw new ValidationError("Effect operation must be union or subtract", `${path}.operation`, "INVALID_VALUE");
+            }
+            const param = compDef.parameters?.[effect.target] as any;
+            if (typeof effect.target !== "string" || !param || !["objectRef", "array", "collection"].includes(param.type)) {
+              throw new ValidationError("Effect target must name a reference parameter", `${path}.target`, "INVALID_VALUE");
+            }
+            if (!Array.isArray(effect.tools) || !effect.tools.length ||
+                effect.tools.some(tool => typeof tool !== "string" || !compDef.objects?.[tool])) {
+              throw new ValidationError("Effect tools must reference component objects", `${path}.tools`, "INVALID_VALUE");
+            }
+            targetParameters.add(effect.target);
+          }
+        }
         const compDoc: RelGeoDocument = {
           version: this.doc.version,
           parameters: compDef.parameters || {},
@@ -256,7 +278,7 @@ export class Validator {
           // again: the outer pass validates each definition exactly once.
           components: this.doc.components,
         };
-        const compValidator = new Validator(compDoc, this.mode, false);
+        const compValidator = new Validator(compDoc, this.mode, false, targetParameters);
         compValidator.knownIds = new Set([...compValidator.knownIds, ...this.knownIds]);
         compValidator.objectIds = new Set([...compValidator.objectIds, ...this.objectIds]);
         compValidator.validate();
@@ -1299,6 +1321,19 @@ export class Validator {
           if (!this.doc.components || !this.doc.components[obj.use]) {
             throw new ValidationError(`component "${obj.use}" not found`, `${path}.use`, "COMPONENT_NOT_FOUND");
           }
+          const definition = this.doc.components[obj.use];
+          const params = (obj.params ?? {}) as Record<string, unknown>;
+          for (const [name, param] of Object.entries(definition.parameters ?? {})) {
+            if (!param || typeof param !== "object" || Array.isArray(param) || (param as any).type !== "objectRef") continue;
+            const value = params[name] ?? (param as any).default;
+            if (value === undefined || value === null) {
+              if (params.inherit !== undefined) continue;
+              throw new ValidationError(`Component parameter "${name}" requires an object reference`, `${path}.params.${name}`, "MISSING_REQUIRED_FIELD");
+            }
+            if (typeof value !== "string" || !value.trim() || !this.knownIds.has(value)) {
+              throw new ValidationError(`Unknown object reference for component parameter "${name}"`, `${path}.params.${name}`, "UNKNOWN_REFERENCE");
+            }
+          }
         }
         if (obj.params) {
           const componentDefinition = this.doc.components?.[obj.use];
@@ -2232,7 +2267,7 @@ export class Validator {
 
     const VALID_TYPES = new Set([
       "length", "number", "angle", "percent", "boolean", "enum", "string",
-      "point", "vector", "array", "object", "frame2d", "bbox2d", "collection", "path-ref"
+      "point", "vector", "array", "object", "frame2d", "bbox2d", "collection", "pathRef", "path-ref", "objectRef"
     ]);
 
     for (const [id, param] of Object.entries(this.doc.parameters)) {
@@ -2248,11 +2283,19 @@ export class Validator {
             throw new ValidationError(`Unknown parameter type: "${type}"`, `${path}.type`, "INVALID_TYPE");
           }
 
-          if (defValue === undefined || defValue === null) {
+          const referenceTarget = this.effectTargetParameters.has(id);
+          if ((defValue === undefined || defValue === null) && !(referenceTarget || (type === "objectRef" && !this.validateComponentDefinitions))) {
             throw new ValidationError(`Parameter "${id}" of type "${type}" must have a default value`, `${path}.default`, "MISSING_REQUIRED_FIELD");
           }
 
-          this.validateValueType(defValue, type, `${path}.default`);
+          if (referenceTarget) {
+            if (defValue !== undefined && defValue !== null &&
+                !(typeof defValue === "string" || (Array.isArray(defValue) && defValue.every(ref => typeof ref === "string")))) {
+              throw new ValidationError("Effect target default must contain object references", `${path}.default`, "TYPE_MISMATCH");
+            }
+          } else {
+            this.validateValueType(defValue, type, `${path}.default`);
+          }
         }
       }
     }
@@ -2412,9 +2455,11 @@ export class Validator {
         }
         break;
       }
+      case "objectRef":
+      case "pathRef":
       case "path-ref":
         if (typeof val !== "string" || val.trim().length === 0) {
-          throw new ValidationError(`path-ref value must be a non-empty object reference, got: ${JSON.stringify(val)}`, path, "TYPE_MISMATCH");
+          throw new ValidationError(`${type} value must be a non-empty object reference, got: ${JSON.stringify(val)}`, path, "TYPE_MISMATCH");
         }
         break;
     }

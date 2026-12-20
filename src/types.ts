@@ -107,11 +107,12 @@ export type ParameterType =
   | "frame2d"
   | "bbox2d"
   | "collection"
-  | "path-ref";
+  | "pathRef"
+  | "objectRef";
 
 export interface ParameterDef {
-  type: ParameterType;
-  default: unknown;
+  type: ParameterType | "path-ref"; // Legacy input alias for pathRef
+  default?: unknown;
   min?: unknown;
   max?: unknown;
   step?: unknown;
@@ -529,7 +530,14 @@ export interface ComponentInstanceObject extends BaseObject {
   transform?: SemanticValue[];
 }
 
+export interface ComponentEffect {
+  operation: "subtract" | "union";
+  target: string;
+  tools: string[];
+}
+
 export interface ComponentDefinition {
+  effects?: Record<string, ComponentEffect>;
   parameters?: Record<string, ParameterValue>;
   derived?: Record<string, string | DerivedDef>;
   objects: Record<string, RelGeoObject>;

@@ -320,6 +320,9 @@ parameters:
       type: collection
       children: [first, second]
   path:
+    type: pathRef
+    default: outline
+  legacyPath:
     type: path-ref
     default: outline
 objects: {}
@@ -330,6 +333,7 @@ objects: {}
       ["frame2d", "point: [10mm]\n      angle: 0deg"],
       ["bbox2d", "minX: 0\n      maxX: 10\n      minY: 0\n      maxY: 10\n      width: 10"],
       ["collection", "type: collection"],
+      ["pathRef", "[outline]"],
       ["path-ref", "[outline]"],
     ] as const;
 

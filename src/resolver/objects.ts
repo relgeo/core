@@ -23,6 +23,7 @@ import { resolveClone } from "./primitives/clone";
 import { resolveRepeat } from "./primitives/repeat";
 import { resolveDivide } from "./primitives/divide";
 import { resolveComponent } from "./primitives/component";
+import { resolveEffectTool, resolveEffectResult } from "./target-effects";
 import { resolveDimension } from "./primitives/dimension";
 import { resolveAnnotation } from "./primitives/annotation";
 import { resolveGeometryOperationObject } from "./primitives/operation";
@@ -93,6 +94,8 @@ export function resolveObject(
 ): ResolvedObject {
     const resolvedInput = applyObjectStylePreset(obj, ctx);
 
+    if ((resolvedInput as any).type === "__effectTool") return resolveEffectTool(id, resolvedInput as any, ctx);
+    if ((resolvedInput as any).type === "__effectResult") return resolveEffectResult(id, resolvedInput as any, ctx);
     switch (resolvedInput.type) {
         case "point":
             return resolvePoint(id, resolvedInput, ctx);

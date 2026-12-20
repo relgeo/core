@@ -1192,6 +1192,13 @@ export class Evaluator {
   }
 
   private getPerimeterFromObject(obj: any, label: string): number {
+    if (obj.type === "collection") {
+      return (obj.children ?? []).reduce((sum: number, id: string) => {
+        const child = this.context.objects?.[id];
+        if (!child) throwEvaluatorError(`Unknown collection child: ${id}`);
+        return sum + this.getPerimeterFromObject(child, id);
+      }, 0);
+    }
     if (obj.type === "rect" || obj.type === "circle" || obj.type === "ellipse" || obj.type === "polygon") {
       return this.getLengthFromObject(obj, label) + this.getHolePerimeter(obj, label);
     }
@@ -1211,6 +1218,13 @@ export class Evaluator {
   }
 
   private getAreaFromObject(obj: any, label: string): number {
+    if (obj.type === "collection") {
+      return (obj.children ?? []).reduce((sum: number, id: string) => {
+        const child = this.context.objects?.[id];
+        if (!child) throwEvaluatorError(`Unknown collection child: ${id}`);
+        return sum + this.getAreaFromObject(child, id);
+      }, 0);
+    }
     if (this.isGeometryOperationObject(obj)) {
       const target = this.getGeometryOperationTarget(obj, label);
       const baseArea = this.getAreaFromObject(target, obj.target);
