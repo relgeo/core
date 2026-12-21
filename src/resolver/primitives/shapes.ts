@@ -1885,7 +1885,7 @@ function applyOperationTransformToArcSegment(segment: Extract<PathResolvedSegmen
             yt: through?.y,
             cx: center.x,
             cy: center.y,
-            sweep: segment.sweep === 1 ? 0 : 1,
+            sweep: transform.axis === "both" ? segment.sweep : segment.sweep === 1 ? 0 : 1,
         };
     }
 
@@ -1909,6 +1909,7 @@ function applyOperationTransformToArcSegment(segment: Extract<PathResolvedSegmen
             cx: center.x,
             cy: center.y,
             radius: segment.radius * Math.abs(sx),
+            sweep: sx * sy < 0 ? (segment.sweep === 1 ? 0 : 1) : segment.sweep,
         };
     }
 
@@ -1950,8 +1951,22 @@ function applyOperationTransformToSegments(segments: PathResolvedSegment[], tran
 }
 
 function getJoinableSegmentsFromObject(targetId: string, source: any, ctx: ResolveContext): PathResolvedSegment[] {
+    let segments = getLocalJoinableSegments(targetId, source, ctx);
+    // Primitive transforms are stored on the resolved object. A joined path
+    // consumes the source in its transformed coordinate system.
+    for (const transform of (source?.transform ?? []).slice().reverse()) {
+        segments = applyOperationTransformToSegments(segments, transform, targetId);
+    }
+    return segments;
+}
+
+function getLocalJoinableSegments(targetId: string, source: any, ctx: ResolveContext): PathResolvedSegment[] {
     if (!source) {
         throw new ResolveError(`Unknown join target "${targetId}"`, "INVALID_JOIN_TARGET", targetId);
+    }
+
+    if (source.type === "clone") {
+        return getJoinableSegmentsFromObject(source.of, ctx.objects[source.of], ctx);
     }
 
     if (source.type === "reverse") {
@@ -1963,10 +1978,7 @@ function getJoinableSegmentsFromObject(targetId: string, source: any, ctx: Resol
     if (source.type === "translate" || source.type === "rotate" || source.type === "scale" || source.type === "mirror") {
         const target = ctx.objects[(source as any).target];
         const targetSegments = getJoinableSegmentsFromObject((source as any).target, target, ctx);
-        if (!source.transform || source.transform.length === 0) {
-            return targetSegments;
-        }
-        return applyOperationTransformToSegments(targetSegments, source.transform[0], targetId);
+        return targetSegments;
     }
 
     if (source.type === "line") {

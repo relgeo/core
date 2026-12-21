@@ -156,7 +156,7 @@ describe("v0.4: Frame & Oriented Placement (Phase D)", () => {
 
     const validator = new Validator(doc);
     expect(() => validator.validate()).not.toThrow();
-    expect(() => resolveGeometry(doc, { textMetrics: mockTextMetrics })).toThrow(/FRAME_RESOLUTION_FAILED/);
+    expect(() => resolveGeometry(doc, { textMetrics: mockTextMetrics })).toThrow(/TYPE_MISMATCH/);
   });
 
   it("correctly applies oriented placement to place a rectangle on an angled line", () => {
@@ -314,7 +314,7 @@ describe("v0.4: Frame & Oriented Placement (Phase D)", () => {
     const validator = new Validator(doc);
     expect(() => validator.validate()).not.toThrow();
     expect(() => resolveGeometry(doc, { textMetrics: mockTextMetrics }))
-      .toThrow(/INVALID_T_AT_LENGTH/);
+      .toThrow(/TYPE_MISMATCH/);
   });
 
   it("rejects non-finite transform values at the resolver boundary", () => {

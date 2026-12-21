@@ -105,11 +105,23 @@ export function resolvePoint(id: string, obj: PointObject, ctx: ResolveContext):
         meta: { ...obj.meta },
     };
 
-    if (obj.pointShape !== undefined) {
-        resolved.meta!.pointShape = String(evaluateExpression(obj.pointShape, evalCtx));
-    }
+    // Bare shape and CSS color names are literals unless they name a scalar.
+    const visualValue = (value: unknown): string => {
+        if (typeof value === "string" &&
+            (/^#[\da-f]+$/i.test(value) ||
+             (/^[a-zA-Z_][\w-]*$/.test(value) && ctx.scalars[value] === undefined))) {
+            return value;
+        }
+        return String(evaluateExpression(value as string | number, evalCtx));
+    };
+    if (obj.pointShape !== undefined) resolved.meta!.pointShape = visualValue(obj.pointShape);
     if (obj.color !== undefined) {
-        resolved.meta!.color = String(evaluateExpression(obj.color, evalCtx));
+        const color = visualValue(obj.color);
+        resolved.meta!.color = color;
+        if (resolved.meta!.stroke === undefined && resolved.meta!.fill === undefined) {
+            if (resolved.meta!.pointShape === "dot") resolved.meta!.fill = color;
+            else resolved.meta!.stroke = color;
+        }
     }
 
     resolved.anchors = resolveCustomAnchors(obj, resolved, ctx);

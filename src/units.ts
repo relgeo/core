@@ -10,6 +10,11 @@ const NUMBER_PATTERN = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const UNIT_PATTERN = new RegExp(`^(${NUMBER_PATTERN})(px|mm|cm|m|in|%|deg|rad)$`);
 const UNIT_OR_NUMBER_PATTERN = new RegExp(`^(${NUMBER_PATTERN})(px|mm|cm|m|in|%|deg|rad)?$`);
 const KNOWN_UNIT_SUFFIX = /(?:px|mm|cm|m|in|%|deg|rad)$/i;
+const LENGTH_IN_MM: Record<LengthUnit, number> = { px: 25.4 / 96, mm: 1, cm: 10, m: 1000, in: 25.4 };
+
+export function isNumericLiteral(value: string): boolean {
+  return UNIT_OR_NUMBER_PATTERN.test(value.trim());
+}
 
 function invalidUnitValue(value: unknown): CoreError {
   return new CoreError(String(value), "INVALID_UNIT_VALUE", { phase: "validate" });
@@ -125,6 +130,35 @@ export function normalizeUnit(
     return num;
   }
 
+  if (unit === targetUnit) {
+    const num = Number(match[1]);
+    if (!Number.isFinite(num)) throw invalidUnitValue(value);
+    return num;
+  }
+  if (unit in LENGTH_IN_MM) {
+    // Convert through millimeters directly to avoid roundoff from a px round trip.
+    const result = (Number(match[1]) * LENGTH_IN_MM[unit as LengthUnit]) / LENGTH_IN_MM[targetUnit];
+    if (!Number.isFinite(result)) throw invalidUnitValue(value);
+    return result;
+  }
   const pxValue = convertToPx(strVal);
+  // Angles and proportions are independent of the scene's length unit.
+  if (unit === "deg" || unit === "rad" || unit === "%") return pxValue;
   return convertFromPx(pxValue, targetUnit);
+}
+
+/** Normalize a declared numeric input, including profile and API overrides. */
+export function normalizeDeclaredNumber(value: unknown, type: string, targetUnit: LengthUnit, path: string): number {
+  const match = typeof value === "string" ? value.trim().match(UNIT_OR_NUMBER_PATTERN) : null;
+  const unit = match?.[2];
+  const allowed = type === "length" ? ["px", "mm", "cm", "m", "in"]
+    : type === "angle" ? ["deg", "rad"] : type === "percent" ? ["%"] : [];
+  if (!(typeof value === "number" || (match && (!unit || allowed.includes(unit))))) {
+    throw new CoreError("Invalid " + type + " value", "TYPE_MISMATCH", { phase: "validate", path });
+  }
+  const result = typeof value === "number" ? value : normalizeUnit((value as string).trim(), targetUnit);
+  if (typeof result !== "number" || !Number.isFinite(result)) {
+    throw new CoreError("Invalid " + type + " value", "TYPE_MISMATCH", { phase: "validate", path });
+  }
+  return result;
 }

@@ -80,10 +80,7 @@ export function evaluateBuiltin(name: string, args: TypedValue[]): TypedValue | 
   }
   if (!["min", "max", "abs", "clamp", "round", "floor", "ceil", "sqrt", "pow", "sin", "cos", "tan"].includes(name)) return undefined;
   if (args.some(a => !["number", "length"].includes(a.type) || !Number.isFinite(a.value))) return fail(`${name}() requires finite numeric arguments`);
-  const typed = ["min", "max", "abs", "clamp", "round", "floor", "ceil"].includes(name);
-  if (typed && args.some(a => a.type !== args[0].type)) return fail(`${name}() requires compatible types`);
-  if (!typed && args.some(a => a.type !== "number")) return fail(`${name}() requires numbers`);
-  const v = args.map(a => a.value as number), type = typed ? args[0].type : "number";
+  const v = args.map(a => a.value as number), type = "number" as const;
   switch (name) {
     case "min": return number(Math.min(...v), type);
     case "max": return number(Math.max(...v), type);

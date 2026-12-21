@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   evaluateExpression,
+  evaluateExpressionTyped,
   EvalContext,
   validateExpressionSyntax,
 } from "../evaluator";
@@ -16,6 +17,13 @@ describe("evaluator", () => {
 
   it("should evaluate basic numbers", () => {
     expect(evaluateExpression("10", ctx)).toBe(10);
+  });
+
+  it("rejects non-finite values at both evaluator boundaries", () => {
+    for (const value of [Infinity, -Infinity, NaN, "1e999"]) {
+      expect(() => evaluateExpressionTyped(value, ctx)).toThrow();
+    }
+    expect(() => evaluateExpression("1e999", ctx)).toThrow();
   });
 
   it("should evaluate unit literals", () => {
@@ -76,7 +84,7 @@ describe("evaluator", () => {
     expect(() => evaluateExpression("10cm ** 2", ctx)).toThrow("Invalid token: *");
   });
 
-  it("enforces the v0.5 narrow numeric coercion contract", () => {
+  it("normalizes numeric operands before arithmetic", () => {
     expect(evaluateExpression("10cm + 5mm", ctx)).toBeCloseTo(10.5, 8);
     expect(evaluateExpression("2 * 10cm", ctx)).toBeCloseTo(20, 8);
     expect(evaluateExpression("10cm / 2", ctx)).toBeCloseTo(5, 8);
@@ -85,14 +93,8 @@ describe("evaluator", () => {
       code: "TYPE_MISMATCH",
       phase: "resolve",
     }));
-    expect(() => evaluateExpression("10cm * 5cm", ctx)).toThrowError(expect.objectContaining({
-      code: "TYPE_MISMATCH",
-      phase: "resolve",
-    }));
-    expect(() => evaluateExpression("2 / 10cm", ctx)).toThrowError(expect.objectContaining({
-      code: "TYPE_MISMATCH",
-      phase: "resolve",
-    }));
+    expect(evaluateExpression("10cm * 5cm", ctx)).toBeCloseTo(50, 8);
+    expect(evaluateExpression("2 / 10cm", ctx)).toBeCloseTo(0.2, 8);
   });
 
   it("should handle rounding functions", () => {

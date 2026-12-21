@@ -2,6 +2,7 @@ import { load } from "js-yaml";
 import type { RelGeoDocument, RelGeoErrorCode, RelGeoMode, RelGeoObject, SourceRange } from "./types";
 import { Validator, ValidationError } from "./validator";
 import { normalizeErrorCode, stripErrorCodePrefix } from "./errors";
+import { isNumericLiteral } from "./units";
 
 export const ACTIVE_REL_GEO_SPEC_VERSION = "0.5";
 export const SUPPORTED_REL_GEO_SPEC_VERSIONS = ["0.4", "0.5"] as const;
@@ -81,7 +82,7 @@ const SCENE_FIELDS = new Set([
 
 const COMMON_OBJECT_FIELDS = new Set(["id", "type", "meta", "metaPreset", "style", "anchors"]);
 const OBJECT_FIELDS: Record<string, Set<string>> = {
-  point: new Set(["at", "from", "move", "on"]),
+  point: new Set(["at", "from", "move", "on", "pointShape", "color"]),
   line: new Set(["from", "to", "direction", "length", "tangent"]),
   rect: new Set(["size", "place", "on", "holes", "transform"]),
   circle: new Set(["center", "radius", "through", "place", "on", "holes", "transform"]),
@@ -260,15 +261,11 @@ function parseRelGeoInternal(
     for (const key in doc.parameters) {
       const val = doc.parameters[key];
       if (typeof val === "number" || typeof val === "string") {
-        let paramType = "number";
-        if (typeof val === "string") {
-          if (/(?:deg|rad)$/i.test(val)) {
-            paramType = "angle";
-          } else if (/%$/.test(val)) {
-            paramType = "percent";
-          } else if (/[a-z]+$/i.test(val)) {
-            paramType = "length";
-          }
+        let paramType = typeof val === "number" ? "number" : "string";
+        if (typeof val === "string" && isNumericLiteral(val)) {
+          const suffix = val.trim().match(/(px|mm|cm|m|in|%|deg|rad)$/)?.[1];
+          paramType = suffix === "deg" || suffix === "rad" ? "angle"
+            : suffix === "%" ? "percent" : suffix ? "length" : "number";
         }
         doc.parameters[key] = { 
           type: paramType, 

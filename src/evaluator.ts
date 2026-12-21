@@ -110,6 +110,7 @@ export class Evaluator {
 
   private wrap(val: any): TypedValue {
     if (val && typeof val === "object" && "type" in val && "value" in val) {
+      if (val.type === "length") return { type: "number", value: val.value };
       return val as TypedValue;
     }
     if (typeof val === "number") {
@@ -138,6 +139,8 @@ export class Evaluator {
   }
 
   private evaluateInternal(expression: string | number): any {
+    // Raw numeric fields are validated by their owning geometry field so its
+    // domain-specific diagnostic remains available.
     if (typeof expression === "number") return expression;
 
     // Tokenize
@@ -151,11 +154,14 @@ export class Evaluator {
       throwEvaluatorError(`Unexpected token: ${this.tokens[this.pos]}`);
     }
 
-    return this.unwrap(result);
+    const value = this.unwrap(result);
+    if (typeof value === "number" && !Number.isFinite(value)) throwEvaluatorError("Non-finite numeric result");
+    return value;
   }
 
   private evaluateTypedInternal(expression: string | number): TypedValue {
     if (typeof expression === "number") {
+      if (!Number.isFinite(expression)) throwEvaluatorError("Non-finite numeric literal");
       return { type: "number", value: expression };
     }
 
@@ -171,7 +177,7 @@ export class Evaluator {
       throwEvaluatorError(`Unexpected token: ${this.tokens[this.pos]}`);
     }
 
-    return result;
+    return this.wrap(result);
   }
 
   evaluate(expression: string | number): any {
@@ -184,7 +190,9 @@ export class Evaluator {
 
   evaluateTyped(expression: string | number): TypedValue {
     try {
-      return this.evaluateTypedInternal(expression);
+      const value = this.evaluateTypedInternal(expression);
+      if (value.type === "number" && !Number.isFinite(value.value)) throwEvaluatorError("Non-finite numeric result");
+      return value;
     } catch (error) {
       throw normalizeEvaluatorError(error, "resolve");
     }
@@ -199,7 +207,7 @@ export class Evaluator {
   }
 
   private tokenize(expr: string): string[] {
-    const regex = /(\s+)|(\d+(?:\.\d+)?(?:px|mm|cm|m|%|deg|rad)?|[a-zA-Z_][a-zA-Z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|==|!=|<=|>=|&&|\|\||[-+*/(),:{}\[\]\.<>?%^!])/g;
+    const regex = /(\s+)|((?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:px|mm|cm|in|deg|rad|m|%(?![a-zA-Z0-9_.]))?|[a-zA-Z_][a-zA-Z0-9_]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|==|!=|<=|>=|&&|\|\||[-+*/(),:{}\[\]\.<>?%^!])/g;
     const tokens: string[] = [];
     let match;
     let lastIndex = 0;
@@ -340,9 +348,10 @@ export class Evaluator {
           throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
         }
         result = {
-          type: result.type === "length" || term.type === "length" ? "length" : "number",
+          type: "number",
           value: token === "+" ? rVal + tVal : rVal - tVal,
         };
+        if (!Number.isFinite(result.value)) throwEvaluatorError("Arithmetic produced a non-finite result");
       } else {
         break;
       }
@@ -371,26 +380,18 @@ export class Evaluator {
           throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
         }
         if (token === "*") {
-          if (result.type === "length" && factor.type === "length") {
-            throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
-          }
           result = {
-            type: result.type === "length" || factor.type === "length" ? "length" : "number",
+            type: "number",
             value: rVal * fVal,
           };
         } else if (token === "/") {
           if (fVal === 0) throwEvaluatorError("Division by zero");
-          if (result.type === "number" && factor.type === "length") {
-            throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
-          }
-          result = { type: factor.type === "length" ? "number" : result.type as "number" | "length", value: rVal / fVal };
+          result = { type: "number", value: rVal / fVal };
         } else if (token === "%") {
-          if (result.type !== "number" || factor.type !== "number") {
-            throwEvaluatorError(`Arithmetic operations are only allowed on numbers/lengths`);
-          }
           if (fVal === 0) throwEvaluatorError("Remainder by zero");
           result = { type: "number", value: rVal % fVal };
         }
+        if (!Number.isFinite(result.value)) throwEvaluatorError("Arithmetic produced a non-finite result");
       } else {
         break;
       }
@@ -480,7 +481,7 @@ export class Evaluator {
   private evaluateMember(obj: TypedValue, member: string): TypedValue {
     if (this.context.getMember) {
       const val = this.context.getMember(obj, member);
-      if (val !== undefined) return val;
+      if (val !== undefined) return this.wrap(val);
     }
     const val = obj.value;
     if (val && typeof val === "object") {
@@ -500,7 +501,7 @@ export class Evaluator {
         ? indexVal.map(idx => this.unwrap(idx))
         : this.unwrap(indexVal);
       const val = this.context.getIndex(arr, unwrappedIdx as any);
-      if (val !== undefined) return val;
+      if (val !== undefined) return this.wrap(val);
     }
     
     const unwrappedIdx = Array.isArray(indexVal) ? undefined : this.unwrap(indexVal);
@@ -915,7 +916,7 @@ export class Evaluator {
           }
 
           if (["distance", "length", "perimeter", "width", "height", "minX", "maxX", "minY", "maxY"].includes(token)) {
-            return { type: "length", value: computedVal };
+            return { type: "number", value: computedVal };
           }
           if (token === "tangentAt" || token === "normalAt") return { type: "vector", value: computedVal };
           return this.wrap(computedVal);
@@ -954,7 +955,7 @@ export class Evaluator {
       // 1. Dynamic Hook Resolution (Priority)
       if (this.context.get) {
         const val = this.context.get(token);
-        if (val !== undefined) return val;
+        if (val !== undefined) return this.wrap(val);
       }
       const reconstructed = this.tryReconstructAndResolve(token);
       if (reconstructed !== undefined) {
@@ -993,16 +994,19 @@ export class Evaluator {
     }
 
     // It's a number or unit literal
-    if (/^\d+(?:\.\d+)?(?:deg|rad)$/.test(token)) {
-      const val = parseFloat(token);
+    if (/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:deg|rad)$/.test(token)) {
+      const val = Number(token.replace(/(?:deg|rad)$/, ""));
+      if (!Number.isFinite(val)) throwEvaluatorError("Non-finite numeric literal");
       return { type: "number", value: token.endsWith("deg") ? val * (Math.PI / 180) : val };
     }
 
-    if (/^\d+(?:\.\d+)?[a-zA-Z%]+$/.test(token)) {
-      return { type: "length", value: normalizeUnit(token, this.context.targetUnit) };
+    if (/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:px|mm|cm|in|m|%)$/.test(token)) {
+      return { type: "number", value: normalizeUnit(token, this.context.targetUnit) };
     }
-    if (/^\d+(?:\.\d+)?$/.test(token)) {
-      return { type: "number", value: parseFloat(token) };
+    if (/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(token)) {
+      const value = Number(token);
+      if (!Number.isFinite(value)) throwEvaluatorError("Non-finite numeric literal");
+      return { type: "number", value };
     }
 
     throwEvaluatorError(`Invalid token: ${token}`);
@@ -1021,7 +1025,8 @@ export class Evaluator {
   }
 
   private numericQueryArgument(arg: string, allowLength: boolean, functionName: string): number {
-    const result = new Evaluator(this.context, this.options).evaluateTyped(arg);
+    // Query arguments need their own domain diagnostics (for example t in [0,1]).
+    const result = new Evaluator(this.context, this.options).evaluateTypedInternal(arg);
     if ((result.type !== "number" && !(allowLength && result.type === "length")) ||
         typeof result.value !== "number" || (!Number.isFinite(result.value) && functionName === "polar")) {
       throwEvaluatorError(`${functionName}() requires a finite ${allowLength ? "number or length" : "number"}`, "INVALID_EXPRESSION");

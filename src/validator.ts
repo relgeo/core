@@ -2,6 +2,7 @@ import type { RelGeoDocument, RelGeoErrorCode, RelGeoError, RelGeoMode, SourceRa
 import { validateExpressionSyntax, evaluateExpression } from "./evaluator";
 import { PLACE_FIELDS } from "./constants";
 import { normalizeErrorCode, stripErrorCodePrefix } from "./errors";
+import { normalizeParameterValue } from "./resolver/parameter-values";
 
 const STANDARD_ANCHORS = new Set([
   "left", "right", "top", "bottom",
@@ -796,10 +797,14 @@ export class Validator {
           this.validateOn(obj.on, path, validateExpr);
         }
         if (obj.pointShape !== undefined) {
-          validateExpr(obj.pointShape, `${path}.pointShape`);
+          const shape = obj.pointShape;
+          const literal = typeof shape === "string" && /^[a-zA-Z_][\w-]*$/.test(shape) && !this.knownIds.has(shape);
+          validateExpr(literal ? JSON.stringify(shape) : shape, `${path}.pointShape`);
         }
-        if (obj.color !== undefined) {
-          validateExpr(obj.color, `${path}.color`);
+        if (obj.color !== undefined && !(typeof obj.color === "string" && /^#[\da-f]+$/i.test(obj.color))) {
+          const color = obj.color;
+          const literal = typeof color === "string" && /^[a-zA-Z_][\w-]*$/.test(color) && !this.knownIds.has(color);
+          validateExpr(literal ? JSON.stringify(color) : color, `${path}.color`);
         }
       } else if (obj.type === "line") {
         if (this.mode !== "editor") {
@@ -2294,7 +2299,13 @@ export class Validator {
               throw new ValidationError("Effect target default must contain object references", `${path}.default`, "TYPE_MISMATCH");
             }
           } else {
-            this.validateValueType(defValue, type, `${path}.default`);
+            if (!this.validateComponentDefinitions && ["length", "number", "angle", "percent"].includes(type) &&
+                typeof defValue === "string" && !new RegExp(`^${NUMERIC_PATTERN}(?:px|mm|cm|m|in|deg|rad|%)?$`).test(defValue)) {
+              try { validateExpressionSyntax(defValue); }
+              catch { throw new ValidationError("Invalid parameter default expression", `${path}.default`, "INVALID_EXPRESSION"); }
+            } else {
+              this.validateValueType(defValue, type, `${path}.default`, param);
+            }
           }
         }
       }
@@ -2324,14 +2335,17 @@ export class Validator {
         // Parser-normalized shorthand parameters do not need special handling here.
         // Typed declarations reuse the same value contract as their defaults.
         if (parameter && typeof parameter === "object" && !Array.isArray(parameter) && "type" in parameter) {
-          this.validateValueType(value, parameter.type, valuePath);
+          this.validateValueType(value, parameter.type, valuePath, parameter);
         }
       }
     }
   }
 
-  private validateValueType(val: any, type: string, path: string): void {
+  private validateValueType(val: any, type: string, path: string, definition?: unknown): void {
     if (val === null || val === undefined) return;
+    if (["array", "object"].includes(type)) {
+      normalizeParameterValue(val, definition ?? type, "px", path);
+    }
 
     const isLength = (value: unknown): boolean =>
       typeof value === "number" || (typeof value === "string" && LENGTH_LITERAL.test(value));
