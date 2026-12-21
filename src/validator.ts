@@ -797,10 +797,14 @@ export class Validator {
           this.validateOn(obj.on, path, validateExpr);
         }
         if (obj.pointShape !== undefined) {
-          validateExpr(obj.pointShape, `${path}.pointShape`);
+          const shape = obj.pointShape;
+          const literal = typeof shape === "string" && /^[a-zA-Z_][\w-]*$/.test(shape) && !this.knownIds.has(shape);
+          validateExpr(literal ? JSON.stringify(shape) : shape, `${path}.pointShape`);
         }
-        if (obj.color !== undefined) {
-          validateExpr(obj.color, `${path}.color`);
+        if (obj.color !== undefined && !(typeof obj.color === "string" && /^#[\da-f]+$/i.test(obj.color))) {
+          const color = obj.color;
+          const literal = typeof color === "string" && /^[a-zA-Z_][\w-]*$/.test(color) && !this.knownIds.has(color);
+          validateExpr(literal ? JSON.stringify(color) : color, `${path}.color`);
         }
       } else if (obj.type === "line") {
         if (this.mode !== "editor") {

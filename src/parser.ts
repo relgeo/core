@@ -82,7 +82,7 @@ const SCENE_FIELDS = new Set([
 
 const COMMON_OBJECT_FIELDS = new Set(["id", "type", "meta", "metaPreset", "style", "anchors"]);
 const OBJECT_FIELDS: Record<string, Set<string>> = {
-  point: new Set(["at", "from", "move", "on"]),
+  point: new Set(["at", "from", "move", "on", "pointShape", "color"]),
   line: new Set(["from", "to", "direction", "length", "tangent"]),
   rect: new Set(["size", "place", "on", "holes", "transform"]),
   circle: new Set(["center", "radius", "through", "place", "on", "holes", "transform"]),

@@ -1950,8 +1950,22 @@ function applyOperationTransformToSegments(segments: PathResolvedSegment[], tran
 }
 
 function getJoinableSegmentsFromObject(targetId: string, source: any, ctx: ResolveContext): PathResolvedSegment[] {
+    let segments = getLocalJoinableSegments(targetId, source, ctx);
+    // Primitive transforms are stored on the resolved object. A joined path
+    // consumes the source in its transformed coordinate system.
+    for (const transform of (source?.transform ?? []).slice().reverse()) {
+        segments = applyOperationTransformToSegments(segments, transform, targetId);
+    }
+    return segments;
+}
+
+function getLocalJoinableSegments(targetId: string, source: any, ctx: ResolveContext): PathResolvedSegment[] {
     if (!source) {
         throw new ResolveError(`Unknown join target "${targetId}"`, "INVALID_JOIN_TARGET", targetId);
+    }
+
+    if (source.type === "clone") {
+        return getJoinableSegmentsFromObject(source.of, ctx.objects[source.of], ctx);
     }
 
     if (source.type === "reverse") {
@@ -1963,10 +1977,7 @@ function getJoinableSegmentsFromObject(targetId: string, source: any, ctx: Resol
     if (source.type === "translate" || source.type === "rotate" || source.type === "scale" || source.type === "mirror") {
         const target = ctx.objects[(source as any).target];
         const targetSegments = getJoinableSegmentsFromObject((source as any).target, target, ctx);
-        if (!source.transform || source.transform.length === 0) {
-            return targetSegments;
-        }
-        return applyOperationTransformToSegments(targetSegments, source.transform[0], targetId);
+        return targetSegments;
     }
 
     if (source.type === "line") {

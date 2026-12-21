@@ -66,10 +66,17 @@ function collectFromOn(
 
 function addPointDependencies(
   obj: PointObject,
-  addRef: (value: unknown) => void
+  addRef: (value: unknown) => void,
+  doc?: RelGeoDocument
 ) {
   addRef(obj.at);
   addRef(obj.from);
+  for (const value of [obj.pointShape, obj.color]) {
+    // Bare visual names are literals unless a scalar with that name exists.
+    if (typeof value === "string" && /^[a-zA-Z_][\w-]*$/.test(value) &&
+        ![doc?.parameters, doc?.constants, doc?.derived].some(scope => scope && value in scope)) continue;
+    addRef(value);
+  }
 
   collectFromOn(obj.on, addRef);
 
@@ -501,7 +508,7 @@ export function getObjectDependencies(
     addRef((obj as any).subtract);
   } else switch (obj.type) {
     case "point":
-      addPointDependencies(obj, addRef);
+      addPointDependencies(obj, addRef, doc);
       break;
 
     case "line":
@@ -719,7 +726,7 @@ export function getLogicalDependencies(
 
   switch (obj.type) {
     case "point":
-      addPointDependencies(obj, addRef);
+      addPointDependencies(obj, addRef, doc);
       break;
 
     case "line":
