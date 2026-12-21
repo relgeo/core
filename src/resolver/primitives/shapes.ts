@@ -1885,7 +1885,7 @@ function applyOperationTransformToArcSegment(segment: Extract<PathResolvedSegmen
             yt: through?.y,
             cx: center.x,
             cy: center.y,
-            sweep: segment.sweep === 1 ? 0 : 1,
+            sweep: transform.axis === "both" ? segment.sweep : segment.sweep === 1 ? 0 : 1,
         };
     }
 
@@ -1909,6 +1909,7 @@ function applyOperationTransformToArcSegment(segment: Extract<PathResolvedSegmen
             cx: center.x,
             cy: center.y,
             radius: segment.radius * Math.abs(sx),
+            sweep: sx * sy < 0 ? (segment.sweep === 1 ? 0 : 1) : segment.sweep,
         };
     }
 
