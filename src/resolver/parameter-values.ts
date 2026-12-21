@@ -10,20 +10,33 @@ function definitionOf(value: unknown): Definition {
   return {};
 }
 
+/** Recognize legacy parameter wrappers that omitted the type field. */
+export function isParameterDeclaration(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const fields = new Set(["type", "default", "label", "description", "min", "max", "step", "options", "values", "items", "properties", "unit"]);
+  return "type" in record || ("default" in record && Object.keys(record).every(key => fields.has(key)));
+}
+
 /** Normalize declared values recursively while preserving explicitly typed text. */
 export function normalizeParameterValue(
   value: unknown, definition: unknown, unit: LengthUnit, path: string,
-  overrides?: Record<string, unknown>, overridePath?: string,
+  overrides?: Record<string, unknown>, overridePath?: string, legacyDeclarations = false,
 ): any {
   const key = overridePath;
   if (key && overrides && Object.prototype.hasOwnProperty.call(overrides, key)) value = overrides[key];
+  if (legacyDeclarations && definition === undefined && isParameterDeclaration(value) && "default" in value) {
+    const declaration = value;
+    definition = declaration.type ? declaration : undefined;
+    value = declaration.default;
+  }
   const def = definitionOf(definition);
   const type = def.type;
   const mismatch = (): never => {
     throw new CoreError(`Invalid ${type} value`, "TYPE_MISMATCH", { phase: "validate", path });
   };
   const child = (v: unknown, d: unknown, suffix: string) =>
-    normalizeParameterValue(v, d, unit, path + suffix, overrides, key ? key + suffix : undefined);
+    normalizeParameterValue(v, d, unit, path + suffix, overrides, key ? key + suffix : undefined, legacyDeclarations);
   if (["length", "number", "angle", "percent"].includes(type ?? "")) {
     return normalizeDeclaredNumber(value, type!, unit, path);
   }

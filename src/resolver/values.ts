@@ -5,7 +5,7 @@ import { normalizeUnit } from "../units";
 import { evaluateExpression, evaluateExpressionTyped } from "../evaluator";
 import { sortNodes } from "../graph";
 import { getExpressionDependencies } from "./expression-deps";
-import { normalizeParameterValue } from "./parameter-values";
+import { isParameterDeclaration, normalizeParameterValue } from "./parameter-values";
 import type { ResolveOptions } from "./types";
 import { ResolveError } from "./types";
 import { CoreError, hasStructuredDiagnostic, normalizeErrorCode, stripErrorCodePrefix } from "../errors";
@@ -39,8 +39,8 @@ export function resolveParameters(
     // 1. Resolve Parameters
     if (doc.parameters) {
         for (const [id, param] of Object.entries(doc.parameters)) {
-            let val = param && typeof param === "object" && !Array.isArray(param) && "default" in param && ("type" in param || Object.keys(param).length === 1)
-                ? (param as any).default
+            let val: unknown = isParameterDeclaration(param) && "default" in param
+                ? param.default
                 : param;
 
             if (options.profile && doc.profiles?.[options.profile]) {
@@ -57,7 +57,7 @@ export function resolveParameters(
                       ? "profiles." + options.profile + "." + id : "parameters." + id + ".default";
                 scalars[id] = normalizeParameterValue(overridden ? options.overrides![id] : val,
                     param && typeof param === "object" && "type" in param ? param : undefined,
-                    targetUnit, path, options.overrides, id);
+                    targetUnit, path, options.overrides, id, !(param && typeof param === "object" && "type" in param));
             } catch (e) {
                 wrapError(e, id, `parameters.${id}`);
             }

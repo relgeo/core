@@ -1,6 +1,6 @@
 import { evaluateExpression } from "../../evaluator";
 import { isNumericLiteral, normalizeDeclaredNumber } from "../../units";
-import { normalizeParameterValue } from "../parameter-values";
+import { isParameterDeclaration, normalizeParameterValue } from "../parameter-values";
 import { ResolveContext, ResolveError } from "../types";
 import { createEvalContext } from "../eval-context";
 import { resolveObject } from "../objects";
@@ -15,8 +15,8 @@ import { normalizeErrorCode, stripErrorCodePrefix } from "../../errors";
 import { componentHasTargetEffects, prepareTargetEffects } from "../target-effects";
 
 function componentParameterExpression(value: unknown): unknown {
-    if (value && typeof value === "object" && !Array.isArray(value) && "default" in (value as any) && ("type" in (value as any) || Object.keys(value).length === 1)) {
-        return (value as any).default;
+    if (isParameterDeclaration(value) && "default" in value) {
+        return value.default;
     }
     return value;
 }
