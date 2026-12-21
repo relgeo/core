@@ -1,7 +1,7 @@
 import type { RelGeoDocument } from "../types";
 import { createCollectionFunction } from "./eval-context";
 import type { EvalContext } from "../evaluator";
-import { normalizeUnit } from "../units";
+import { normalizeUnit, normalizeDeclaredNumber } from "../units";
 import { evaluateExpression, evaluateExpressionTyped } from "../evaluator";
 import { sortNodes } from "../graph";
 import { getExpressionDependencies } from "./expression-deps";
@@ -82,7 +82,15 @@ export function resolveParameters(
             }
 
             try {
-                if (options.overrides && options.overrides[id] !== undefined) {
+                const type = param && typeof param === "object" ? (param as any).type : undefined;
+                if (["length", "number", "angle", "percent"].includes(type)) {
+                    const overridden = options.overrides && options.overrides[id] !== undefined;
+                    const effective = overridden ? options.overrides![id] : val;
+                    const path = overridden ? "overrides." + id
+                        : options.profile && doc.profiles?.[options.profile]?.[id] !== undefined
+                          ? "profiles." + options.profile + "." + id : "parameters." + id + ".default";
+                    scalars[id] = normalizeDeclaredNumber(effective, type, targetUnit, path);
+                } else if (options.overrides && options.overrides[id] !== undefined) {
                     scalars[id] = options.overrides[id];
                 } else {
                     scalars[id] = applyOverridesAndNormalize(val, id, options.overrides, targetUnit);

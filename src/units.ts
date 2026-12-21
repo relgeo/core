@@ -125,6 +125,29 @@ export function normalizeUnit(
     return num;
   }
 
+  if (unit === targetUnit) {
+    const num = Number(match[1]);
+    if (!Number.isFinite(num)) throw invalidUnitValue(value);
+    return num;
+  }
   const pxValue = convertToPx(strVal);
+  // Angles and proportions are independent of the scene's length unit.
+  if (unit === "deg" || unit === "rad" || unit === "%") return pxValue;
   return convertFromPx(pxValue, targetUnit);
+}
+
+/** Normalize a declared numeric input, including profile and API overrides. */
+export function normalizeDeclaredNumber(value: unknown, type: string, targetUnit: LengthUnit, path: string): number {
+  const match = typeof value === "string" ? value.trim().match(UNIT_OR_NUMBER_PATTERN) : null;
+  const unit = match?.[2];
+  const allowed = type === "length" ? ["px", "mm", "cm", "m", "in"]
+    : type === "angle" ? ["deg", "rad"] : type === "percent" ? ["%"] : [];
+  if (!(typeof value === "number" || (match && (!unit || allowed.includes(unit))))) {
+    throw new CoreError("Invalid " + type + " value", "TYPE_MISMATCH", { phase: "validate", path });
+  }
+  const result = typeof value === "number" ? value : normalizeUnit((value as string).trim(), targetUnit);
+  if (typeof result !== "number" || !Number.isFinite(result)) {
+    throw new CoreError("Invalid " + type + " value", "TYPE_MISMATCH", { phase: "validate", path });
+  }
+  return result;
 }
