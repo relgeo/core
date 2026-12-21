@@ -5,6 +5,7 @@ import { createEvalContext } from "../eval-context";
 import { resolveObject } from "../objects";
 import { sortObjects, sortUnified } from "../../graph";
 import { evaluateSingleDerived } from "../values";
+import { getExpressionDependencies } from "../expression-deps";
 import { calculateBoundingBox } from "../geometry-utils";
 import { applyObjectPlacementAndTransform } from "./utils";
 import { resolveStructuredInherit } from "../inherit";
@@ -56,8 +57,7 @@ function evaluateComponentParameter(
 
 function getComponentParameterDependencies(value: unknown, parameterIds: Set<string>): string[] {
     if (typeof value !== "string") return [];
-    const identifiers = value.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
-    return [...new Set(identifiers.filter((identifier) => parameterIds.has(identifier)))];
+    return getExpressionDependencies(value).filter((identifier) => parameterIds.has(identifier));
 }
 
 export function resolveComponent(
@@ -82,7 +82,7 @@ export function resolveComponent(
     const parameterIds = Object.keys(compDef.parameters || {});
     const parameterDependencies = (name: string, value: unknown) => {
         const def = compDef.parameters?.[name] as any;
-        if (def?.type === "objectRef" || Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === name)) return [];
+        if (["objectRef", "string", "enum"].includes(def?.type) || Object.values(compDef.effects ?? {}).some((effect: any) => effect.target === name)) return [];
         return getComponentParameterDependencies(value, new Set(parameterIds));
     };
     const effectiveValues = new Map<string, unknown>();

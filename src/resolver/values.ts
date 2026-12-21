@@ -120,7 +120,8 @@ export function resolveValues(
     // 2. Resolve Constants
     if (doc.constants) {
         for (const [id, constant] of Object.entries(doc.constants)) {
-            const val = constant && typeof constant === "object" && !Array.isArray(constant) && "value" in constant
+            const val = constant && typeof constant === "object" && !Array.isArray(constant) &&
+                Object.keys(constant).length === 1 && "value" in constant
                 ? (constant as any).value
                 : constant;
 

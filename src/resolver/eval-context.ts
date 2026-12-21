@@ -4,9 +4,6 @@ import { getAnchorValue } from "./anchors";
 import { CoreError } from "../errors";
 
 export function wrapTypedValue(val: any): TypedValue {
-    if (val && typeof val === "object" && "type" in val && "value" in val) {
-        return val as TypedValue;
-    }
     if (typeof val === "number") {
         return { type: "number", value: val };
     }
@@ -73,7 +70,7 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                 if (member === "holes" && val.holes !== undefined) {
                     return wrapTypedValue(val.holes.map((h: any) => ({ ...h, type: "path", closed: true })));
                 }
-                if (val.type === "component") {
+                if (val.type === "component" && typeof val.id === "string") {
                     if (val.anchors && val.anchors[member] !== undefined) {
                         return wrapTypedValue(val.anchors[member]);
                     }
