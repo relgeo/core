@@ -80,6 +80,8 @@ function addPointDependencies(
     addRef(obj.move.right);
     addRef(obj.move.up);
     addRef(obj.move.down);
+    addRef(obj.move.x);
+    addRef(obj.move.y);
   }
 }
 
@@ -409,31 +411,46 @@ function addComponentDependencies(
     const nextStack = new Set([...componentStack, obj.use]);
     const localParams = new Set(Object.keys(compDef.parameters || {}));
     const localObjects = new Set(Object.keys(compDef.objects || {}));
-
-    const addLocalRef = (val: unknown) => {
-      if (typeof val === "string") {
-        const refs = extractObjectRefs(val, objectIds);
-        for (const ref of refs) {
-          if (!localParams.has(ref) && !localObjects.has(ref)) {
-            addRef(ref);
-          }
-        }
+    const localDerived = new Set(Object.keys(compDef.derived || {}));
+    // Local declarations shadow names in the enclosing scope. Only references
+    // that escape this component should become dependencies of its instance.
+    const outerIds = new Set([...objectIds].filter(name =>
+      !localParams.has(name) && !localObjects.has(name) && !localDerived.has(name)));
+    const addOuterRefs = (value: unknown, ids: Set<string>) => {
+      if (Array.isArray(value)) {
+        for (const item of value) addOuterRefs(item, ids);
+      } else if (value && typeof value === "object") {
+        for (const item of Object.values(value)) addOuterRefs(item, ids);
+      } else {
+        for (const ref of extractObjectRefs(value, ids)) addRef(ref);
       }
     };
 
+    // Parameters resolve before local derived values and objects exist.
+    const defaultOuterIds = new Set([...objectIds].filter(name => !localParams.has(name)));
+    for (const [name, definition] of Object.entries(compDef.parameters || {})) {
+      if (Object.prototype.hasOwnProperty.call(obj.params || {}, name)) continue;
+      const def = definition as any;
+      if (def?.type === "string" || def?.type === "enum") continue;
+      if (def && typeof def === "object" && "type" in def && !("default" in def)) continue;
+      const value = def && typeof def === "object" && "default" in def ? def.default : def;
+      addOuterRefs(value, defaultOuterIds);
+    }
+
+    for (const value of Object.values(compDef.derived || {})) {
+      const expr = value && typeof value === "object" && "value" in value ? (value as any).value : value;
+      addOuterRefs(expr, outerIds);
+    }
+
     for (const innerObj of Object.values(compDef.objects || {})) {
-      const innerDeps = getObjectDependencies("dummy", innerObj as RelGeoObject, objectIds, undefined, doc, nextStack);
+      const innerDeps = getObjectDependencies("\0component", innerObj as RelGeoObject, outerIds, undefined, doc, nextStack);
       for (const dep of innerDeps) {
-        if (!localParams.has(dep) && !localObjects.has(dep)) {
-          addRef(dep);
-        }
+        addRef(dep);
       }
     }
 
     if (compDef.exports) {
-      for (const val of Object.values(compDef.exports)) {
-        addLocalRef(val);
-      }
+      for (const val of Object.values(compDef.exports)) addOuterRefs(val, outerIds);
     }
   }
 }

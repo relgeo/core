@@ -2,6 +2,7 @@ import { load } from "js-yaml";
 import type { RelGeoDocument, RelGeoErrorCode, RelGeoMode, RelGeoObject, SourceRange } from "./types";
 import { Validator, ValidationError } from "./validator";
 import { normalizeErrorCode, stripErrorCodePrefix } from "./errors";
+import { isNumericLiteral } from "./units";
 
 export const ACTIVE_REL_GEO_SPEC_VERSION = "0.5";
 export const SUPPORTED_REL_GEO_SPEC_VERSIONS = ["0.4", "0.5"] as const;
@@ -260,15 +261,11 @@ function parseRelGeoInternal(
     for (const key in doc.parameters) {
       const val = doc.parameters[key];
       if (typeof val === "number" || typeof val === "string") {
-        let paramType = "number";
-        if (typeof val === "string") {
-          if (/(?:deg|rad)$/i.test(val)) {
-            paramType = "angle";
-          } else if (/%$/.test(val)) {
-            paramType = "percent";
-          } else if (/[a-z]+$/i.test(val)) {
-            paramType = "length";
-          }
+        let paramType = typeof val === "number" ? "number" : "string";
+        if (typeof val === "string" && isNumericLiteral(val)) {
+          const suffix = val.trim().match(/(px|mm|cm|m|in|%|deg|rad)$/)?.[1];
+          paramType = suffix === "deg" || suffix === "rad" ? "angle"
+            : suffix === "%" ? "percent" : suffix ? "length" : "number";
         }
         doc.parameters[key] = { 
           type: paramType, 

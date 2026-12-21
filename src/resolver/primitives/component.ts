@@ -189,11 +189,18 @@ export function resolveComponent(
     }
 
     const localResolvedInnerObjects: Record<string, any> = {};
+    // Component declarations shadow enclosing names throughout the local scope.
+    const inheritedScalars = { ...ctx.scalars };
+    const inheritedObjects = { ...ctx.objects };
+    for (const name of [...Object.keys(compDef.derived || {}), ...Object.keys(compDef.objects || {})]) {
+        delete inheritedScalars[name];
+        delete inheritedObjects[name];
+    }
     const nestedCtx: ResolveContext = {
         ...ctx,
-        scalars: { ...ctx.scalars, ...localScalars },
+        scalars: { ...inheritedScalars, ...localScalars },
         scalarTypes: { ...ctx.scalarTypes, ...Object.fromEntries(Object.entries(compDef.parameters ?? {}).map(([name, def]: [string, any]) => [name, def?.type ?? "unknown"])) },
-        objects: { ...ctx.objects },
+        objects: inheritedObjects,
     };
 
     const prepared = prepareTargetEffects({
