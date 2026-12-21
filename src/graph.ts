@@ -394,11 +394,20 @@ function addComponentDependencies(
   objectIds: Set<string>,
   componentStack: Set<string> = new Set()
 ) {
+  const compDef = doc?.components?.[obj.use];
   if (obj.params) {
     for (const [name, val] of Object.entries(obj.params)) {
-      const definition = doc?.components?.[obj.use]?.parameters?.[name];
+      const definition = compDef?.parameters?.[name];
       const type = definition && typeof definition === "object" ? (definition as any).type : undefined;
-      if (type !== "string" && type !== "enum") addDeepDeps(val, addRef);
+      // Structured values are normalized as literals, not evaluated as expressions.
+      // Only an inherit reference or a scalar expression can depend on this scope.
+      if (name === "inherit") addRef(val);
+      else if (type !== "string" && type !== "enum" && typeof val === "string") {
+        const isReference = type === "objectRef" || Object.values(compDef?.effects || {}).some((effect: any) => effect.target === name);
+        for (const ref of extractObjectRefs(val, objectIds)) {
+          if (isReference || !Object.prototype.hasOwnProperty.call(compDef?.parameters || {}, ref.split(".")[0])) addRef(ref);
+        }
+      }
     }
   }
   collectFromPlace(obj.place, addRef);
@@ -406,7 +415,6 @@ function addComponentDependencies(
     addTransformDependencies(obj.transform, addRef);
   }
 
-  const compDef = doc?.components?.[obj.use];
   if (compDef && !componentStack.has(obj.use)) {
     const nextStack = new Set([...componentStack, obj.use]);
     const localParams = new Set(Object.keys(compDef.parameters || {}));
@@ -434,7 +442,7 @@ function addComponentDependencies(
       if (def?.type === "string" || def?.type === "enum") continue;
       if (def && typeof def === "object" && "type" in def && !("default" in def)) continue;
       const value = def && typeof def === "object" && "default" in def ? def.default : def;
-      addOuterRefs(value, defaultOuterIds);
+      if (typeof value === "string") addOuterRefs(value, defaultOuterIds);
     }
 
     for (const value of Object.values(compDef.derived || {})) {
