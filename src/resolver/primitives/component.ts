@@ -1,5 +1,5 @@
 import { evaluateExpression } from "../../evaluator";
-import { normalizeUnit } from "../../units";
+import { isNumericLiteral, normalizeDeclaredNumber, normalizeUnit } from "../../units";
 import { ResolveContext, ResolveError } from "../types";
 import { createEvalContext } from "../eval-context";
 import { resolveObject } from "../objects";
@@ -26,11 +26,19 @@ function evaluateComponentParameter(
     objectId?: string,
     path?: string,
 ): unknown {
+    const numeric = parameterType !== undefined && ["number", "length", "angle", "percent"].includes(parameterType);
+    if (numeric && (typeof value !== "string" || isNumericLiteral(value))) {
+        return normalizeDeclaredNumber(value, parameterType!, evalCtx.targetUnit, path ?? "params");
+    }
     if (typeof value !== "string") return value;
     if (parameterType === "objectRef") return evalCtx.scalars[value] ?? value;
     if (parameterType === "string" || parameterType === "enum") return value;
     try {
-        return evaluateExpression(value, evalCtx);
+        const result = evaluateExpression(value, evalCtx);
+        if (numeric && (typeof result !== "number" || !Number.isFinite(result))) {
+            throw new ResolveError(`Component parameter must be a finite ${parameterType}`, "TYPE_MISMATCH", objectId, path);
+        }
+        return result;
     } catch (error: any) {
         // Untyped shorthand parameters may be string literals. Typed numeric
         // and geometric parameters must surface expression failures instead of

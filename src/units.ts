@@ -10,6 +10,11 @@ const NUMBER_PATTERN = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
 const UNIT_PATTERN = new RegExp(`^(${NUMBER_PATTERN})(px|mm|cm|m|in|%|deg|rad)$`);
 const UNIT_OR_NUMBER_PATTERN = new RegExp(`^(${NUMBER_PATTERN})(px|mm|cm|m|in|%|deg|rad)?$`);
 const KNOWN_UNIT_SUFFIX = /(?:px|mm|cm|m|in|%|deg|rad)$/i;
+const LENGTH_IN_MM: Record<LengthUnit, number> = { px: 25.4 / 96, mm: 1, cm: 10, m: 1000, in: 25.4 };
+
+export function isNumericLiteral(value: string): boolean {
+  return UNIT_OR_NUMBER_PATTERN.test(value.trim());
+}
 
 function invalidUnitValue(value: unknown): CoreError {
   return new CoreError(String(value), "INVALID_UNIT_VALUE", { phase: "validate" });
@@ -129,6 +134,12 @@ export function normalizeUnit(
     const num = Number(match[1]);
     if (!Number.isFinite(num)) throw invalidUnitValue(value);
     return num;
+  }
+  if (unit in LENGTH_IN_MM) {
+    // Convert through millimeters directly to avoid roundoff from a px round trip.
+    const result = (Number(match[1]) * LENGTH_IN_MM[unit as LengthUnit]) / LENGTH_IN_MM[targetUnit];
+    if (!Number.isFinite(result)) throw invalidUnitValue(value);
+    return result;
   }
   const pxValue = convertToPx(strVal);
   // Angles and proportions are independent of the scene's length unit.

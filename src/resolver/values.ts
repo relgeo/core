@@ -1,5 +1,5 @@
 import type { RelGeoDocument } from "../types";
-import { createCollectionFunction } from "./eval-context";
+import { createCollectionFunction, wrapTypedValue } from "./eval-context";
 import type { EvalContext } from "../evaluator";
 import { normalizeUnit, normalizeDeclaredNumber } from "../units";
 import { evaluateExpression, evaluateExpressionTyped } from "../evaluator";
@@ -162,11 +162,7 @@ export function resolveValues(
             getMember: (obj, member) => {
                 const val = obj.value;
                 if (val && typeof val === "object" && member in val) {
-                    const m = val[member];
-                    if (typeof m === "number") return { type: "number", value: m };
-                    if (Array.isArray(m)) return { type: "array", value: m };
-                    if (m && typeof m === "object") return { type: "object", value: m };
-                    return { type: "string", value: String(m) };
+                    return wrapTypedValue(val[member]);
                 }
                 return undefined;
             },
@@ -175,8 +171,7 @@ export function resolveValues(
                 if (Array.isArray(val)) {
                     const item = val[index as number];
                     if (item !== undefined) {
-                        if (typeof item === "number") return { type: "number", value: item };
-                        return { type: "string", value: String(item) };
+                        return wrapTypedValue(item);
                     }
                 }
                 return undefined;
