@@ -1,53 +1,25 @@
 import type { RelGeoDocument } from "../types";
 import { createCollectionFunction, wrapTypedValue } from "./eval-context";
 import type { EvalContext } from "../evaluator";
-import { normalizeUnit, normalizeDeclaredNumber } from "../units";
+import { normalizeUnit } from "../units";
 import { evaluateExpression, evaluateExpressionTyped } from "../evaluator";
 import { sortNodes } from "../graph";
 import { getExpressionDependencies } from "./expression-deps";
+import { normalizeParameterValue } from "./parameter-values";
 import type { ResolveOptions } from "./types";
 import { ResolveError } from "./types";
-import { hasStructuredDiagnostic, normalizeErrorCode, stripErrorCodePrefix } from "../errors";
+import { CoreError, hasStructuredDiagnostic, normalizeErrorCode, stripErrorCodePrefix } from "../errors";
 
 function wrapError(e: any, id: string, path: string): never {
-    if (e instanceof ResolveError) throw e;
-    if (hasStructuredDiagnostic(e)) throw e;
+    if (e instanceof ResolveError || hasStructuredDiagnostic(e)) {
+        const diagnostic = e as { path?: string; objectId?: string };
+        if (!diagnostic.path) Object.assign(e, { path });
+        if (!diagnostic.objectId) Object.assign(e, { objectId: id });
+        throw e;
+    }
     const rawMessage = e instanceof Error ? e.message : String(e);
     const code = normalizeErrorCode(e?.code, rawMessage, "RESOLVE_ERROR");
     throw new ResolveError(stripErrorCodePrefix(rawMessage), code, id, path);
-}
-
-function applyOverridesAndNormalize(
-    val: any,
-    path: string,
-    overrides: Record<string, any> | undefined,
-    targetUnit: any
-): any {
-    if (overrides && overrides[path] !== undefined) {
-        return overrides[path];
-    }
-
-    if (val === null || val === undefined) return val;
-
-    if (val && typeof val === "object" && !Array.isArray(val) && "default" in val) {
-        return applyOverridesAndNormalize(val.default, path, overrides, targetUnit);
-    }
-
-    if (Array.isArray(val)) {
-        return val.map((item, idx) =>
-            applyOverridesAndNormalize(item, `${path}[${idx}]`, overrides, targetUnit)
-        );
-    }
-
-    if (val && typeof val === "object") {
-        const res: Record<string, any> = {};
-        for (const [k, v] of Object.entries(val)) {
-            res[k] = applyOverridesAndNormalize(v, `${path}.${k}`, overrides, targetUnit);
-        }
-        return res;
-    }
-
-    return normalizeUnit(val, targetUnit);
 }
 
 /** Resolve the effective document parameters before constructing object dependencies. */
@@ -59,18 +31,15 @@ export function resolveParameters(
     const scalars: Record<string, any> = {};
 
     if (options.profile !== undefined && !Object.prototype.hasOwnProperty.call(doc.profiles || {}, options.profile)) {
-        throw new ResolveError(
-            `Unknown profile "${options.profile}"`,
-            "UNKNOWN_REFERENCE",
-            undefined,
-            "profile",
-        );
+        throw new CoreError(`Unknown profile "${options.profile}"`, "UNKNOWN_REFERENCE", {
+            phase: "validate", path: "profile",
+        });
     }
 
     // 1. Resolve Parameters
     if (doc.parameters) {
         for (const [id, param] of Object.entries(doc.parameters)) {
-            let val = param && typeof param === "object" && !Array.isArray(param) && "default" in param
+            let val = param && typeof param === "object" && !Array.isArray(param) && "default" in param && ("type" in param || Object.keys(param).length === 1)
                 ? (param as any).default
                 : param;
 
@@ -82,19 +51,13 @@ export function resolveParameters(
             }
 
             try {
-                const type = param && typeof param === "object" ? (param as any).type : undefined;
-                if (["length", "number", "angle", "percent"].includes(type)) {
-                    const overridden = options.overrides && options.overrides[id] !== undefined;
-                    const effective = overridden ? options.overrides![id] : val;
-                    const path = overridden ? "overrides." + id
-                        : options.profile && doc.profiles?.[options.profile]?.[id] !== undefined
-                          ? "profiles." + options.profile + "." + id : "parameters." + id + ".default";
-                    scalars[id] = normalizeDeclaredNumber(effective, type, targetUnit, path);
-                } else if (options.overrides && options.overrides[id] !== undefined) {
-                    scalars[id] = options.overrides[id];
-                } else {
-                    scalars[id] = applyOverridesAndNormalize(val, id, options.overrides, targetUnit);
-                }
+                const overridden = options.overrides && Object.prototype.hasOwnProperty.call(options.overrides, id);
+                const path = overridden ? "overrides." + id
+                    : options.profile && doc.profiles?.[options.profile]?.[id] !== undefined
+                      ? "profiles." + options.profile + "." + id : "parameters." + id + ".default";
+                scalars[id] = normalizeParameterValue(overridden ? options.overrides![id] : val,
+                    param && typeof param === "object" && "type" in param ? param : undefined,
+                    targetUnit, path, options.overrides, id);
             } catch (e) {
                 wrapError(e, id, `parameters.${id}`);
             }
@@ -119,14 +82,22 @@ export function resolveValues(
 
     // 2. Resolve Constants
     if (doc.constants) {
-        for (const [id, constant] of Object.entries(doc.constants)) {
+        const constants = doc.constants;
+        const ids = new Set(Object.keys(constants));
+        const reference = (value: unknown): string | undefined =>
+            typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) &&
+            (ids.has(value) || Object.prototype.hasOwnProperty.call(doc.parameters ?? {}, value)) ? value : undefined;
+        const order = sortNodes([...ids], id => {
+            const ref = reference(constants[id]);
+            return ref && ids.has(ref) ? [ref] : [];
+        }, id => `constants.${id}`);
+        for (const id of order) {
+            const constant = constants[id];
+            const ref = reference(constant);
             const val = constant && typeof constant === "object" && !Array.isArray(constant) &&
-                Object.keys(constant).length === 1 && "value" in constant
-                ? (constant as any).value
-                : constant;
-
+                Object.keys(constant).length === 1 && "value" in constant ? (constant as any).value : constant;
             try {
-                scalars[id] = normalizeUnit(val, targetUnit);
+                scalars[id] = ref ? scalars[ref] : normalizeUnit(val, targetUnit);
             } catch (e) {
                 wrapError(e, id, `constants.${id}`);
             }
@@ -185,8 +156,8 @@ export function resolveValues(
             const expr = def && typeof def === "object" && !Array.isArray(def) && "value" in (def as any)
                 ? (def as any).value
                 : def;
-            return getExpressionDependencies(expr).filter(dep => derivedIds.has(dep) && dep !== id);
-        });
+            return getExpressionDependencies(expr).filter(dep => derivedIds.has(dep));
+        }, id => `derived.${id}`);
 
         for (const id of sortedDerivedIds) {
             const def = doc.derived![id];

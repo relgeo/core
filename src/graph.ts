@@ -1,4 +1,4 @@
-import { KNOWN_FUNCTIONS } from "./constants";
+import { getExpressionDependencies, getExpressionReferencePaths } from "./resolver/expression-deps";
 import type { 
   CircleObject, EllipseObject, GroupObject, LineObject, PlaceSpec, PointObject, RectObject, 
   RelGeoObject, ArcObject, CubicObject, QuadraticObject, PathObject, PolygonObject,
@@ -7,10 +7,6 @@ import type {
   , ReverseObject
 } from "./types";
 import { ResolveError } from "./resolver/types";
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 function extractObjectRefs(value: unknown, objectIds: Set<string>): string[] {
   if (Array.isArray(value)) {
@@ -23,20 +19,7 @@ function extractObjectRefs(value: unknown, objectIds: Set<string>): string[] {
 
   if (typeof value !== "string") return [];
 
-  // Strip string literals to avoid false positives (e.g., 'A' in format('A'))
-  const cleanedValue = value.replace(/'[^']*'|"[^"]*"/g, "");
-
-  const refs: string[] = [];
-
-  for (const objectId of objectIds) {
-    const pattern = new RegExp(`\\b${escapeRegExp(objectId)}\\b`);
-
-    if (pattern.test(cleanedValue) && !KNOWN_FUNCTIONS.has(objectId)) {
-      refs.push(objectId);
-    }
-  }
-
-  return refs;
+  return [...new Set(getExpressionReferencePaths(value).filter(id => objectIds.has(id)))];
 }
 
 function isDescendant(childId: string, potentialParentId: string, parentMap: Map<string, string>): boolean {
@@ -321,7 +304,8 @@ function addDeepDeps(obj: any, addRef: (value: unknown) => void) {
     }
     return;
   }
-  for (const val of Object.values(obj)) {
+  for (const [key, val] of Object.entries(obj)) {
+    if (["meta", "type", "role", "name", "description", "fill", "stroke", "label"].includes(key)) continue;
     addDeepDeps(val, addRef);
   }
 }
@@ -405,12 +389,14 @@ function addComponentDependencies(
   obj: any,
   addRef: (value: unknown) => void,
   doc: RelGeoDocument | undefined,
-  objectIds: Set<string>
+  objectIds: Set<string>,
+  componentStack: Set<string> = new Set()
 ) {
-  addRef(obj.use);
   if (obj.params) {
-    for (const val of Object.values(obj.params)) {
-      addRef(val);
+    for (const [name, val] of Object.entries(obj.params)) {
+      const definition = doc?.components?.[obj.use]?.parameters?.[name];
+      const type = definition && typeof definition === "object" ? (definition as any).type : undefined;
+      if (type !== "string" && type !== "enum") addDeepDeps(val, addRef);
     }
   }
   collectFromPlace(obj.place, addRef);
@@ -419,7 +405,8 @@ function addComponentDependencies(
   }
 
   const compDef = doc?.components?.[obj.use];
-  if (compDef) {
+  if (compDef && !componentStack.has(obj.use)) {
+    const nextStack = new Set([...componentStack, obj.use]);
     const localParams = new Set(Object.keys(compDef.parameters || {}));
     const localObjects = new Set(Object.keys(compDef.objects || {}));
 
@@ -435,7 +422,7 @@ function addComponentDependencies(
     };
 
     for (const innerObj of Object.values(compDef.objects || {})) {
-      const innerDeps = getObjectDependencies("dummy", innerObj as RelGeoObject, objectIds, undefined, doc);
+      const innerDeps = getObjectDependencies("dummy", innerObj as RelGeoObject, objectIds, undefined, doc, nextStack);
       for (const dep of innerDeps) {
         if (!localParams.has(dep) && !localObjects.has(dep)) {
           addRef(dep);
@@ -456,7 +443,8 @@ export function getObjectDependencies(
   obj: RelGeoObject,
   objectIds: Set<string>,
   parentMap?: Map<string, string>,
-  doc?: RelGeoDocument
+  doc?: RelGeoDocument,
+  componentStack: Set<string> = new Set()
 ): string[] {
   const deps = new Set<string>();
 
@@ -618,7 +606,7 @@ export function getObjectDependencies(
       break;
 
     case "component":
-      addComponentDependencies(obj, addRef, doc, objectIds);
+      addComponentDependencies(obj, addRef, doc, objectIds, componentStack);
       break;
 
     case "dimension": {
@@ -661,6 +649,10 @@ export function getObjectDependencies(
     default:
       break;
   }
+
+  // Placement and transforms can contain expressions for every placeable shape.
+  collectFromPlace((obj as any).place, addRef);
+  if ((obj as any).transform) addTransformDependencies((obj as any).transform, addRef);
 
   // Scan on placement
   if ((obj as any).on && obj.type !== "point") {
@@ -853,12 +845,15 @@ export function getLogicalDependencies(
     }
   }
 
+  collectFromPlace((obj as any).place, addRef);
+  if ((obj as any).transform) addTransformDependencies((obj as any).transform, addRef);
   return [...deps];
 }
 
 export function sortNodes(
   nodeIds: string[],
-  getDeps: (id: string) => string[]
+  getDeps: (id: string) => string[],
+  pathForId: (id: string) => string = id => `objects.${id}`
 ): string[] {
   const sorted: string[] = [];
   const visited = new Set<string>();
@@ -886,7 +881,7 @@ export function sortNodes(
         `Circular dependency detected: ${chain.join(" -> ")}`,
         "CIRCULAR_DEPENDENCY",
         canonicalStart,
-        `objects.${canonicalStart}`
+        pathForId(canonicalStart)
       );
       error.dependencyChain = chain;
       throw error;
@@ -1008,14 +1003,10 @@ export function sortUnified(
     if (prefixedId.startsWith("obj:")) {
       const id = prefixedId.slice(4);
       const obj = objects[id];
-      // Object's deps on other objects
-      const objDeps = getObjectDependencies(id, obj, objectIds, parentMap, doc)
-        .map(OBJ);
-      // Object's deps on derived values (any identifier matching a derived ID)
-      const allRefs = extractObjectRefsFromAny(obj, objectIds, derivedIds);
-      const drvDeps = allRefs
-        .filter(ref => derivedIds.has(ref))
-        .map(DRV);
+      // Use the same authored expression fields for both kinds of dependency.
+      const refs = getObjectDependencies(id, obj, new Set([...objectIds, ...derivedIds]), parentMap, doc);
+      const objDeps = refs.filter(ref => objectIds.has(ref)).map(OBJ);
+      const drvDeps = refs.filter(ref => derivedIds.has(ref)).map(DRV);
       return [...objDeps, ...drvDeps];
     } else {
       // drv:X
@@ -1026,11 +1017,11 @@ export function sortUnified(
         : def;
       if (typeof expr !== "string") return [];
       // Derived's deps on other derived
-      const drvDeps = getExpressionIdentifiers(expr)
-        .filter(ref => derivedIds.has(ref) && ref !== id)
+      const drvDeps = getExpressionDependencies(expr)
+        .filter(ref => derivedIds.has(ref))
         .map(DRV);
       // Derived's deps on objects
-      const objectDeps = new Set(getExpressionIdentifiers(expr).filter(ref => objectIds.has(ref)));
+      const objectDeps = new Set(getExpressionDependencies(expr).filter(ref => objectIds.has(ref)));
       for (const ref of [...objectDeps]) {
         const seen = new Set<string>([ref]);
         let parent = parentMap.get(ref);
@@ -1045,7 +1036,8 @@ export function sortUnified(
     }
   };
 
-  const sortedPrefixed = sortNodes(allNodes, getDeps);
+  const sortedPrefixed = sortNodes(allNodes, getDeps, id =>
+    id.startsWith("drv:") ? `derived.${id.slice(4)}` : `objects.${id.slice(4)}`);
 
   return sortedPrefixed.map(prefixedId => {
     if (prefixedId.startsWith("obj:")) {
@@ -1056,42 +1048,6 @@ export function sortUnified(
   });
 }
 
-/** Extract all identifiers from a string expression (excluding known functions/keywords). */
-function getExpressionIdentifiers(expr: string): string[] {
-  const deps = new Set<string>();
-  const matches = expr.match(/[a-zA-Z_][a-zA-Z0-9_]*/g);
-  if (!matches) return [];
-  for (const m of matches) {
-    if (KNOWN_FUNCTIONS.has(m)) continue;
-    deps.add(m);
-  }
-  return [...deps];
-}
-
-/** Recursively extract all string values from an object, filtering against known ID sets. */
-function extractObjectRefsFromAny(
-  val: unknown,
-  objectIds: Set<string>,
-  derivedIds: Set<string>
-): string[] {
-  if (typeof val === "string") {
-    const refs: string[] = [];
-    const identifiers = getExpressionIdentifiers(val);
-    for (const id of identifiers) {
-      if (objectIds.has(id) || derivedIds.has(id)) {
-        refs.push(id);
-      }
-    }
-    return refs;
-  }
-  if (Array.isArray(val)) {
-    return val.flatMap(item => extractObjectRefsFromAny(item, objectIds, derivedIds));
-  }
-  if (val && typeof val === "object") {
-    return Object.values(val).flatMap(v => extractObjectRefsFromAny(v, objectIds, derivedIds));
-  }
-  return [];
-}
 
 
 function addTransformDependencies(

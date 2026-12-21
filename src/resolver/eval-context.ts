@@ -31,6 +31,12 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
         message, "INVALID_COLLECTION_ACCESS", { phase: "runtime", objectId: ctx.currentObjectId, path: objectPath }
     );
 
+    // Only resolved scene objects use geometry anchors. Plain data may also have a type field.
+    const geometryValues = new WeakSet<object>();
+    const markGeometry = (value: any): any => {
+        if (value && typeof value === "object") geometryValues.add(value);
+        return value;
+    };
     return {
         scalars: ctx.scalars,
         targetUnit: ctx.targetUnit,
@@ -43,7 +49,12 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
         },
         get: (name: string) => {
             if (ctx.scalars[name] !== undefined) {
+                const value = ctx.scalars[name];
                 const type = ctx.scalarTypes?.[name];
+                if (value && typeof value === "object" &&
+                    (type === "objectRef" || (typeof value.id === "string" && ctx.objects[value.id] === value))) {
+                    markGeometry(value);
+                }
                 if (type && ["number", "length", "point", "vector", "object", "array", "collection", "frame2d", "bbox2d", "boolean", "string"].includes(type)) {
                     return { type: type as TypedValue["type"], value: ctx.scalars[name] };
                 }
@@ -53,7 +64,7 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                 return wrapTypedValue(ctx.scalars[name]);
             }
             if (ctx.objects && ctx.objects[name] !== undefined) {
-                return { type: "object", value: ctx.objects[name] };
+                return { type: "object", value: markGeometry(ctx.objects[name]) };
             }
             return undefined;
         },
@@ -65,10 +76,16 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                 }
                 return undefined;
             }
-            if (val && typeof val === "object" && val.type !== undefined) {
+            if (val && typeof val === "object" && geometryValues.has(val) && val.type !== undefined) {
                 // If member is holes, bypass anchor lookup and return directly
                 if (member === "holes" && val.holes !== undefined) {
-                    return wrapTypedValue(val.holes.map((h: any) => ({ ...h, type: "path", closed: true })));
+                    if (Array.isArray(val.holes)) {
+                        return wrapTypedValue(val.holes.map((h: any) => {
+                            const hole = { ...h, type: "path", closed: true };
+                            geometryValues.add(hole);
+                            return hole;
+                        }));
+                    }
                 }
                 if (val.type === "component" && typeof val.id === "string") {
                     if (val.anchors && val.anchors[member] !== undefined) {
@@ -89,7 +106,7 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                         const childId = `${val.id}.${member}`;
                         const childObj = ctx.objects[childId];
                         if (childObj) {
-                            return wrapTypedValue(childObj);
+                            return wrapTypedValue(markGeometry(childObj));
                         }
                     }
                     return undefined;
@@ -125,7 +142,7 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                     if (!childObj) {
                         throw collectionError(`Grid index [${index[0]}, ${index[1]}] out of bounds on collection ${val.id}`);
                     }
-                    return wrapTypedValue(childObj);
+                    return wrapTypedValue(markGeometry(childObj));
                 } else {
                     if (Array.isArray(val.children)) {
                         const childId = val.children[index];
@@ -136,7 +153,7 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                         if (!childObj) {
                             throw collectionError(`Resolved object ${childId} not found`);
                         }
-                        return wrapTypedValue(childObj);
+                        return wrapTypedValue(markGeometry(childObj));
                     }
                 }
             }
@@ -144,7 +161,9 @@ export function createEvalContext(ctx: ResolveContext): EvalContext {
                 const item = val[index as number];
                 if (item !== undefined) {
                     if (item && typeof item === "object" && !item.type && item.segments) {
-                        return wrapTypedValue({ ...item, type: "path", closed: true });
+                        const hole = { ...item, type: "path", closed: true };
+                        geometryValues.add(hole);
+                        return wrapTypedValue(hole);
                     }
                     return wrapTypedValue(item);
                 }

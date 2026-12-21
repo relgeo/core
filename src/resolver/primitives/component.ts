@@ -1,5 +1,6 @@
 import { evaluateExpression } from "../../evaluator";
-import { isNumericLiteral, normalizeDeclaredNumber, normalizeUnit } from "../../units";
+import { isNumericLiteral, normalizeDeclaredNumber } from "../../units";
+import { normalizeParameterValue } from "../parameter-values";
 import { ResolveContext, ResolveError } from "../types";
 import { createEvalContext } from "../eval-context";
 import { resolveObject } from "../objects";
@@ -14,7 +15,7 @@ import { normalizeErrorCode, stripErrorCodePrefix } from "../../errors";
 import { componentHasTargetEffects, prepareTargetEffects } from "../target-effects";
 
 function componentParameterExpression(value: unknown): unknown {
-    if (value && typeof value === "object" && !Array.isArray(value) && "default" in (value as any)) {
+    if (value && typeof value === "object" && !Array.isArray(value) && "default" in (value as any) && ("type" in (value as any) || Object.keys(value).length === 1)) {
         return (value as any).default;
     }
     return value;
@@ -26,18 +27,33 @@ function evaluateComponentParameter(
     parameterType?: string,
     objectId?: string,
     path?: string,
+    definition?: unknown,
 ): unknown {
     const numeric = parameterType !== undefined && ["number", "length", "angle", "percent"].includes(parameterType);
     if (numeric && (typeof value !== "string" || isNumericLiteral(value))) {
         return normalizeDeclaredNumber(value, parameterType!, evalCtx.targetUnit, path ?? "params");
     }
-    if (typeof value !== "string") return value;
+    if (parameterType === "boolean" && (typeof value !== "string" || value === "true" || value === "false")) {
+        return normalizeParameterValue(value, definition ?? parameterType, evalCtx.targetUnit, path ?? "params");
+    }
+    if (["point", "vector", "object", "array"].includes(parameterType ?? "") && typeof value !== "string") {
+        return normalizeParameterValue(value, definition ?? parameterType, evalCtx.targetUnit, path ?? "params");
+    }
+    if (typeof value !== "string") {
+        if (parameterType === "string" || parameterType === "enum") {
+            return normalizeParameterValue(value, definition ?? parameterType, evalCtx.targetUnit, path ?? "params");
+        }
+        return value;
+    }
     if (parameterType === "objectRef") return evalCtx.scalars[value] ?? value;
     if (parameterType === "string" || parameterType === "enum") return value;
     try {
         const result = evaluateExpression(value, evalCtx);
         if (numeric && (typeof result !== "number" || !Number.isFinite(result))) {
             throw new ResolveError(`Component parameter must be a finite ${parameterType}`, "TYPE_MISMATCH", objectId, path);
+        }
+        if (["point", "vector", "object", "array", "boolean"].includes(parameterType ?? "")) {
+            return normalizeParameterValue(result, definition ?? parameterType, evalCtx.targetUnit, path ?? "params");
         }
         return result;
     } catch (error: any) {
@@ -100,7 +116,7 @@ export function resolveComponent(
         parameterOrder = sortNodes(parameterIds, (pName) => {
             const value = effectiveValues.get(pName);
             return parameterDependencies(pName, value);
-        });
+        }, pName => `objects.${id}.params.${pName}`);
 
         for (const pName of parameterOrder) {
             const value = effectiveValues.get(pName);
@@ -112,7 +128,7 @@ export function resolveComponent(
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
             });
-            localScalars[pName] = evaluateComponentParameter(value, parameterEvalCtx, parameterType, id, `objects.${id}.params.${pName}`);
+            localScalars[pName] = evaluateComponentParameter(value, parameterEvalCtx, parameterType, id, `objects.${id}.params.${pName}`, definition);
         }
     }
 
@@ -131,7 +147,7 @@ export function resolveComponent(
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
             });
-            const evaluated = evaluateComponentParameter(pVal, inheritedEvalCtx, parameterType, id, `objects.${id}.params.inherit.${pName}`);
+            const evaluated = evaluateComponentParameter(pVal, inheritedEvalCtx, parameterType, id, `objects.${id}.params.inherit.${pName}`, definition);
             localScalars[pName] = evaluated;
             effectiveValues.set(pName, pVal);
         }
@@ -146,7 +162,7 @@ export function resolveComponent(
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
             });
-            const evaluated = evaluateComponentParameter(pVal, localParamEvalCtx, parameterType, id, `objects.${id}.params.${pName}`);
+            const evaluated = evaluateComponentParameter(pVal, localParamEvalCtx, parameterType, id, `objects.${id}.params.${pName}`, definition);
             localScalars[pName] = evaluated;
             effectiveValues.set(pName, pVal);
         }
@@ -157,7 +173,7 @@ export function resolveComponent(
         // order cannot change the component result.
         parameterOrder = sortNodes(parameterIds, (pName) => {
             return parameterDependencies(pName, effectiveValues.get(pName));
-        });
+        }, pName => `objects.${id}.params.${pName}`);
         for (const pName of parameterOrder) {
             const value = effectiveValues.get(pName);
             const definition = compDef.parameters?.[pName];
@@ -168,7 +184,7 @@ export function resolveComponent(
                 ...ctx,
                 scalars: { ...ctx.scalars, ...localScalars },
             });
-            localScalars[pName] = evaluateComponentParameter(value, orderedEvalCtx, parameterType, id, `objects.${id}.params.${pName}`);
+            localScalars[pName] = evaluateComponentParameter(value, orderedEvalCtx, parameterType, id, `objects.${id}.params.${pName}`, definition);
         }
     }
 
